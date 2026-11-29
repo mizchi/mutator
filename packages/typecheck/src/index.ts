@@ -15,6 +15,8 @@ export type TypeCheckerOptions = {
   tsconfig?: string;
   /** The project runs on Bun: Bun's checker may find the type errors (see createTypeChecker). */
   preferBun?: boolean | undefined;
+  /** Progress of a long check (Bun's checker). */
+  log?: ((message: string) => void) | undefined;
 };
 
 /**
@@ -27,7 +29,7 @@ export type TypeCheckerOptions = {
  * Undefined when the project has no tsconfig, or neither of those.
  */
 export async function createTypeChecker(options: TypeCheckerOptions): Promise<TypeChecker | undefined> {
-  const { root } = options;
+  const { root, log } = options;
   const tsconfig = options.tsconfig ?? join(root, 'tsconfig.json');
   if (!existsSync(tsconfig)) return undefined;
   const require = createRequire(join(root, 'package.json'));
@@ -36,7 +38,7 @@ export async function createTypeChecker(options: TypeCheckerOptions): Promise<Ty
     manifest = require.resolve('typescript/package.json');
   } catch {
     const bunVersion = bunTypescriptVersion(root);
-    return bunVersion === undefined ? undefined : createBunChecker({ root, tsconfig }, bunVersion);
+    return bunVersion === undefined ? undefined : createBunChecker({ root, tsconfig, log }, bunVersion);
   }
   const version: string = JSON.parse(readFileSync(manifest, 'utf8')).version;
   const load = (specifier: string) => import(pathToFileURL(require.resolve(specifier)).href);
@@ -46,7 +48,7 @@ export async function createTypeChecker(options: TypeCheckerOptions): Promise<Ty
     checker = createNativeChecker(await load('typescript/unstable/sync'), { root, tsconfig }, version);
     const bunVersion = options.preferBun ? bunTypescriptVersion(root) : undefined;
     if (bunVersion?.startsWith(`${major}.`)) {
-      checker = withBunErrors(checker, createBunChecker({ root, tsconfig }, bunVersion));
+      checker = withBunErrors(checker, createBunChecker({ root, tsconfig, log }, bunVersion));
     }
   } else {
     const ts = await load('typescript');
@@ -78,7 +80,7 @@ export interface TypecheckBatch {
  * as soon as they are known.
  */
 export function checkInWorker(
-  options: TypeCheckerOptions & { signal?: AbortSignal; batchSize?: number },
+  options: Omit<TypeCheckerOptions, 'log'> & { signal?: AbortSignal; batchSize?: number },
   mutants: readonly TypecheckMutant[],
   { onBatch }: { onBatch?: (batch: TypecheckBatch) => void } = {},
 ): Promise<{ version: string; errors: Map<string, string>; equivalent: Map<string, string>; inputs: import('./types.ts').TypecheckInputs } | undefined> {

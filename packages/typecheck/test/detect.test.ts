@@ -53,7 +53,7 @@ describe('createTypeChecker', () => {
     try {
       expect(checker!.version).toMatch(version);
       const { bad, fine } = mutantsIn(root);
-      expect([...checker!.check([bad, fine]).keys()]).toEqual(['bad']);
+      expect([...(await checker!.check([bad, fine])).keys()]).toEqual(['bad']);
     } finally {
       checker!.close();
     }
@@ -68,7 +68,7 @@ describe('createTypeChecker', () => {
     expect(checker?.version).toMatch(/^7\.\d+\.\d+ via bun check$/);
     try {
       const { bad, fine } = mutantsIn(root);
-      expect([...checker!.check([bad, fine]).keys()]).toEqual(['bad']);
+      expect([...(await checker!.check([bad, fine])).keys()]).toEqual(['bad']);
     } finally {
       checker!.close();
     }
@@ -83,7 +83,7 @@ describe('createTypeChecker', () => {
     try {
       expect(checker!.version).toMatch(version);
       const { bad, fine, eq } = mutantsIn(root);
-      expect([...checker!.check([bad, fine]).keys()]).toEqual(['bad']);
+      expect([...(await checker!.check([bad, fine])).keys()]).toEqual(['bad']);
       // Bun proves no equivalences: they still come from the project's TypeScript.
       expect(checker!.equivalent([eq])).toEqual(new Map([['eq', 'equivalent: box is never nullish']]));
     } finally {

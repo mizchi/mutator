@@ -31,7 +31,7 @@ export function createNativeChecker(native: typeof Native, { root, tsconfig }: C
   return {
     version,
     get inputs() { return { files: [...files], directories: [...directories], directoryChecks: [...directoryChecks], searches: [] }; },
-    check(mutants) {
+    async check(mutants) {
       return checkEach(
         mutants,
         (file) => readFileSync(file, 'utf8'),

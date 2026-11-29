@@ -16,8 +16,9 @@ export interface TypeChecker {
   /**
    * Mutants that introduce type errors in their own file (diagnostics already
    * present in the original source are ignored): key -> first new error.
+   * Bun's checker leaves out a mutant whose check does not finish in time.
    */
-  check(mutants: readonly TypecheckMutant[]): Map<string, string>;
+  check(mutants: readonly TypecheckMutant[]): Promise<Map<string, string>>;
   /**
    * Mutants proven equivalent from the types of the original source: key -> reason
    * (`equivalent: ...`). Only `a?.b` -> `a.b` where `a` is never nullish; nothing
@@ -49,4 +50,6 @@ export interface CheckerOptions {
   root: string;
   /** Absolute path of the tsconfig to load. */
   tsconfig: string;
+  /** Progress of a long check (Bun's checker). */
+  log?: ((message: string) => void) | undefined;
 }

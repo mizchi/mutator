@@ -1,9 +1,15 @@
 // Without the project's `typescript`: Bun's own type checker (`bun check`, TypeScript 7),
-// run in a `bun` child process (bun-check.ts) because only Bun can call it.
-import { spawnSync } from 'node:child_process';
+// run in `bun` worker processes (bun-check.ts) because only Bun can call it.
+import { spawn, spawnSync } from 'node:child_process';
+import { realpathSync, statSync } from 'node:fs';
+import { availableParallelism, totalmem } from 'node:os';
 import { basename, dirname, isAbsolute, relative, sep } from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import type { CheckerOptions, TypeChecker, TypecheckInputs } from './types.ts';
+import { inImportCycle, readProgram } from './bun-program.ts';
+import { pathKey } from './paths.ts';
+import type { CheckerOptions, TypeChecker, TypecheckInputs, TypecheckMutant } from './types.ts';
 
 // Published builds ship the .js scripts next to bun.js.
 const script = (name: string) => fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? `./${name}.ts` : `./${name}.js`, import.meta.url));
@@ -11,8 +17,163 @@ const CHECK_SCRIPT = script('bun-check');
 const INPUTS_SCRIPT = script('bun-inputs');
 const BUN = process.versions.bun ? process.execPath : 'bun';
 
+/**
+ * Source bytes per build, counted once per mutant: a build costs about the same whatever its size
+ * (Bun loads the whole program for each), but holds a copy of the file per mutant, in memory about
+ * 15 times its size.
+ */
+const BUILD_BYTES = 32 * 1024 * 1024;
+/** A build taking longer is stopped: Bun's checker can spin forever on some type errors. */
+const BUILD_TIMEOUT_MS = 60_000;
+/** A build that timed out with this many mutants or fewer is retried one mutant per build. */
+const RETRY_ONE_BY_ONE = 64;
+/** Progress is logged at most this often. */
+const PROGRESS_INTERVAL_MS = 10_000;
+
+/** Mutants checked in one build: together as siblings, or one at its file's own path (see bun-check.ts). */
+export type Batch = Readonly<{ mutants: readonly TypecheckMutant[]; inPlace: boolean }>;
+
+/**
+ * The builds for `mutants`: those of files outside import cycles together, in order, up to `budget`
+ * source bytes per build; those of files in a cycle one by one.
+ */
+export const planBatches = (mutants: readonly TypecheckMutant[], inCycle: (file: string) => boolean, size: (file: string) => number, budget = BUILD_BYTES): Batch[] => {
+  const batches: Batch[] = [];
+  const inPlace: Batch[] = [];
+  let current: TypecheckMutant[] = [];
+  let bytes = 0;
+  for (const mutant of mutants) {
+    if (inCycle(mutant.file)) {
+      inPlace.push({ mutants: [mutant], inPlace: true });
+      continue;
+    }
+    const added = size(mutant.file);
+    if (current.length > 0 && bytes + added > budget) {
+      batches.push({ mutants: current, inPlace: false });
+      current = [];
+      bytes = 0;
+    }
+    current.push(mutant);
+    bytes += added;
+  }
+  if (current.length > 0) batches.push({ mutants: current, inPlace: false });
+  return [...batches, ...inPlace];
+};
+
+/**
+ * The retries of a build that timed out: about √n mutants per build, one per build from
+ * RETRY_ONE_BY_ONE down, so that two more rounds find the mutant behind it among thousands.
+ */
+export const splitBatch = ({ mutants, inPlace }: Batch): Batch[] => {
+  const size = mutants.length <= RETRY_ONE_BY_ONE ? 1 : Math.ceil(Math.sqrt(mutants.length));
+  const batches: Batch[] = [];
+  for (let at = 0; at < mutants.length; at += size) batches.push({ mutants: mutants.slice(at, at + size), inPlace });
+  return batches;
+};
+
+/** Worker processes: Bun's checker keeps about 8 cores busy per build, and a worker can grow to a few GB. */
+const workerCount = () => Math.max(1, Math.min(Math.floor(availableParallelism() / 8), Math.floor(totalmem() / 2 ** 33)));
+
+type Worker = {
+  /** The verdicts of `batch`; undefined when its build does not end within `timeoutMs` (the worker is stopped). */
+  check(batch: Batch, timeoutMs: number): Promise<[string, string][] | undefined>;
+  close(): void;
+};
+
+/** A worker process running `command` in `cwd` (side effect: spawns it); see bun-check.ts. */
+const startWorker = (command: readonly string[], cwd: string): Worker => {
+  const child = spawn(command[0]!, command.slice(1), { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+  // A worker that died fails its batch below, rather than the write.
+  child.stdin.on('error', () => {});
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-4000); });
+  const exited = new Promise<string>((resolve) => {
+    child.once('error', (error) => resolve(error.message));
+    child.once('close', (code, signal) => resolve(stderr.trim() || `exited with ${signal ?? `code ${code}`}`));
+  });
+  const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  return {
+    async check({ mutants, inPlace }, timeoutMs) {
+      // Only what bun-check.ts reads: a mutant of the CLI carries more.
+      child.stdin.write(`${JSON.stringify({ mutants: mutants.map(({ key, file, range, replacement }) => ({ key, file, range, replacement })), inPlace })}\n`);
+      const timer = new AbortController();
+      const reply = await Promise.race([
+        replies.next().then((next) => (next.done ? undefined : next.value), () => undefined),
+        sleep(timeoutMs, 'timeout' as const, { signal: timer.signal }),
+        exited.then(() => undefined),
+      ]).finally(() => timer.abort());
+      if (reply === 'timeout') {
+        child.kill('SIGKILL');
+        return undefined;
+      }
+      if (reply === undefined) throw new Error(`bun ${basename(command[1] ?? '')} failed: ${await exited}`);
+      return JSON.parse(reply) as [string, string][];
+    },
+    close: () => child.stdin.end(),
+  };
+};
+
+type RunOptions = Readonly<{ workers: number; timeoutMs: number; log: (message: string) => void }>;
+
+/**
+ * The type errors of the batches' mutants, checked on worker processes running `command` in `cwd`,
+ * a batch at a time each. A build that exceeds the timeout is stopped and its mutants are checked
+ * again in smaller builds; a mutant whose own build exceeds it gets no error, so it runs as a test
+ * (side effect: processes).
+ */
+export const runBatches = async (command: readonly string[], cwd: string, batches: readonly Batch[], { workers, timeoutMs, log }: RunOptions): Promise<Map<string, string>> => {
+  const queue = [...batches];
+  const errors = new Map<string, string>();
+  const total = batches.reduce((sum, batch) => sum + batch.mutants.length, 0);
+  let builds = batches.length;
+  let built = 0;
+  let checked = 0;
+  let logged = performance.now();
+  const seconds = `${timeoutMs / 1000}s`;
+  const work = async () => {
+    let worker: Worker | undefined;
+    try {
+      for (let batch = queue.shift(); batch; batch = queue.shift()) {
+        worker ??= startWorker(command, cwd);
+        const verdicts = await worker.check(batch, timeoutMs);
+        built++;
+        if (verdicts === undefined) {
+          worker = undefined;
+          if (batch.mutants.length > 1) {
+            const retries = splitBatch(batch);
+            queue.unshift(...retries);
+            builds += retries.length;
+            log(`typecheck: a Bun build of ${batch.mutants.length} mutants did not finish in ${seconds}; checking them again in ${retries.length} builds`);
+            continue;
+          }
+          const [mutant] = batch.mutants;
+          log(`typecheck: Bun did not finish checking mutant ${mutant!.key} in ${relative(cwd, mutant!.file)} in ${seconds}; it runs as a test`);
+        } else {
+          for (const [key, error] of verdicts) errors.set(key, error);
+        }
+        checked += batch.mutants.length;
+        if (queue.length > 0 && performance.now() - logged >= PROGRESS_INTERVAL_MS) {
+          logged = performance.now();
+          log(`typecheck: ${built}/${builds} Bun builds, ${checked}/${total} mutants`);
+        }
+      }
+    } catch (error) {
+      // The other workers stop after their current build.
+      queue.length = 0;
+      throw error;
+    } finally {
+      worker?.close();
+    }
+  };
+  // A worker process starts with its first batch: those beyond the batches start none.
+  const results = await Promise.allSettled(Array.from({ length: workers }, work));
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
+  return errors;
+};
+
 /** Runs `bun` in `root` (side effect: a child process). */
-const bun = (root: string, args: readonly string[], input = '') => spawnSync(BUN, args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, input });
+const bun = (root: string, args: readonly string[]) => spawnSync(BUN, args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 });
 
 /** The TypeScript version Bun type-checks with; undefined without `bun` or without its checker (before Bun 1.4). */
 export const bunTypescriptVersion = (root: string): string | undefined => {
@@ -32,22 +193,50 @@ const programInputs = (root: string, { files, directories }: Readonly<{ files: r
 };
 
 /** Runs a script of this package with Bun and parses its JSON output (side effect: a child process). */
-const runScript = <T>(root: string, args: readonly string[], input?: string): T => {
-  const { status, stdout, stderr, error } = bun(root, args, input);
+const runScript = <T>(root: string, args: readonly string[]): T => {
+  const { status, stdout, stderr, error } = bun(root, args);
   if (status !== 0) throw new Error(`bun ${basename(args[0] ?? '')} failed: ${error?.message ?? stderr}`);
   return JSON.parse(stdout) as T;
 };
 
-export const createBunChecker = ({ root, tsconfig }: CheckerOptions, version: string): TypeChecker => ({
-  version: `${version} via bun check`,
-  get inputs() {
-    return programInputs(root, runScript<{ files: string[]; directories: string[] }>(root, [INPUTS_SCRIPT, tsconfig, root]));
-  },
-  check: (mutants) => (mutants.length === 0 ? new Map() : new Map(runScript<[string, string][]>(root, [CHECK_SCRIPT], JSON.stringify({ tsconfig, mutants })))),
-  // Equivalence needs the checker's types, which Bun does not expose.
-  equivalent: () => new Map(),
-  close() {},
-});
+/**
+ * Whether a file is in an import cycle of the program of `tsconfig` (side effect: lists the
+ * program with Bun once, on the first call).
+ */
+const cycleTest = (root: string, tsconfig: string): ((file: string) => boolean) => {
+  let imports: Map<string, string[]> | undefined;
+  const found = new Map<string, boolean>();
+  return (file) => {
+    imports ??= new Map([...readProgram(tsconfig, root, BUN).imports].map(([from, to]) => [pathKey(from), to.map(pathKey)]));
+    if (!found.has(file)) found.set(file, inImportCycle(pathKey(realpathSync(file)), imports));
+    return found.get(file)!;
+  };
+};
+
+export const createBunChecker = ({ root, tsconfig, log = () => {} }: CheckerOptions, version: string): TypeChecker => {
+  const inCycle = cycleTest(root, tsconfig);
+  return {
+    version: `${version} via bun check`,
+    get inputs() {
+      return programInputs(root, runScript<{ files: string[]; directories: string[] }>(root, [INPUTS_SCRIPT, tsconfig, root]));
+    },
+    check: async (mutants) => {
+      if (mutants.length === 0) return new Map();
+      const sizes = new Map<string, number>();
+      const size = (file: string) => {
+        if (!sizes.has(file)) sizes.set(file, statSync(file).size);
+        return sizes.get(file)!;
+      };
+      const batches = planBatches(mutants, inCycle, size);
+      const workers = Math.min(workerCount(), batches.length);
+      log(`typecheck: ${mutants.length} mutants in ${batches.length} Bun builds, on ${workers} worker${workers === 1 ? '' : 's'}`);
+      return runBatches([BUN, CHECK_SCRIPT, tsconfig], root, batches, { workers, timeoutMs: BUILD_TIMEOUT_MS, log });
+    },
+    // Equivalence needs the checker's types, which Bun does not expose.
+    equivalent: () => new Map(),
+    close() {},
+  };
+};
 
 /**
  * Type errors from Bun's checker, equivalences from the project's TypeScript (Bun exposes no types).

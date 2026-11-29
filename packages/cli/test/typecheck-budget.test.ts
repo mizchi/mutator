@@ -23,7 +23,7 @@ describe('typecheckJobs under a deadline', () => {
     return {
       version: 'fake',
       inputs: { files: [], directories: [], directoryChecks: [], searches: [] },
-      check(mutants) {
+      async check(mutants) {
         calls.push(mutants.map((m) => m.key));
         clock.now += 10 * mutants.length;
         return new Map(mutants.filter((m) => m.key === 'k1').map((m) => [m.key, 'TS2322 bad']));

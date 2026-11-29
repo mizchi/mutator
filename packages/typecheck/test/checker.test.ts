@@ -37,18 +37,18 @@ const checkers: typeof backends = [
 ];
 
 describe.each(checkers)('%s', (_name, create) => {
-  test('canonicalizes the virtual file path before applying and reverting overrides', () => {
+  test('canonicalizes the virtual file path before applying and reverting overrides', async () => {
     const checker = create();
     try {
       const mutant = { ...replace('alias-bool', '`hello ${name}`', 'true'), file: `${root}/src/./a.ts` };
-      expect([...checker.check([mutant]).keys()]).toEqual(['alias-bool']);
-      expect(checker.check([replace('after-alias', 's.length', 's.length + 1')]).size).toBe(0);
+      expect([...(await checker.check([mutant])).keys()]).toEqual(['alias-bool']);
+      expect((await checker.check([replace('after-alias', 's.length', 's.length + 1')])).size).toBe(0);
     } finally { checker.close(); }
   });
-  test('reports mutants that break types, ignoring pre-existing errors', () => {
+  test('reports mutants that break types, ignoring pre-existing errors', async () => {
     const checker = create();
     try {
-      const result = checker.check([
+      const result = await checker.check([
         replace('ok-arith', 's.length', 's.length + 1'),
         replace('bad-return', '{\n  return s.length;\n}', '{\n  return "";\n}'),
         replace('ok-string', '`hello ${name}`', '``'),
@@ -61,10 +61,10 @@ describe.each(checkers)('%s', (_name, create) => {
     }
   });
 
-  test('a mutant that does not parse fails, and hides the type errors of no other mutant', () => {
+  test('a mutant that does not parse fails, and hides the type errors of no other mutant', async () => {
     const checker = create();
     try {
-      const result = checker.check([
+      const result = await checker.check([
         replace('syntax', 's.length', 's.length +'),
         replace('bad-return', '{\n  return s.length;\n}', '{\n  return "";\n}'),
         replace('chain-bad', 'box?.value?.name', '1', chainFile, chainSource),
@@ -76,12 +76,12 @@ describe.each(checkers)('%s', (_name, create) => {
     }
   });
 
-  test('finds a type error that comes back through an import cycle', () => {
+  test('finds a type error that comes back through an import cycle', async () => {
     const checker = create();
     try {
       const cycleFile = join(root, 'src', 'cycle.ts');
       const cycleSource = readFileSync(cycleFile, 'utf8');
-      const result = checker.check([
+      const result = await checker.check([
         replace('cycle-bad', 'return 1;', 'return "x";', cycleFile, cycleSource),
         replace('cycle-ok', 'return 1;', 'return 2;', cycleFile, cycleSource),
         replace('cycle-syntax', 'return 1;', 'return 1 +;', cycleFile, cycleSource),
@@ -93,12 +93,12 @@ describe.each(checkers)('%s', (_name, create) => {
     }
   });
 
-  test('follows a cycle of type imports: types derived from the mutant are no error', () => {
+  test('follows a cycle of type imports: types derived from the mutant are no error', async () => {
     const checker = create();
     try {
       const kindsFile = join(root, 'src', 'kinds.ts');
       const kindsSource = readFileSync(kindsFile, 'utf8');
-      const result = checker.check([
+      const result = await checker.check([
         replace('kinds-ok', "'a', 'b'", "'c', 'b'", kindsFile, kindsSource),
         replace('kinds-bad', 'KINDS[0]', "'z'", kindsFile, kindsSource),
       ]);
@@ -108,10 +108,10 @@ describe.each(checkers)('%s', (_name, create) => {
     }
   });
 
-  test('checks mutants of several files in one call, each against its own file', () => {
+  test('checks mutants of several files in one call, each against its own file', async () => {
     const checker = create();
     try {
-      const result = checker.check([
+      const result = await checker.check([
         replace('a-bad', '`hello ${name}`', 'true'),
         replace('chain-bad', 'box?.value?.name', '1', chainFile, chainSource),
         replace('a-ok', 's.length', 's.length + 1'),
@@ -123,12 +123,12 @@ describe.each(checkers)('%s', (_name, create) => {
     }
   });
 
-  test('checks are independent: a mutant is reverted before the next one', () => {
+  test('checks are independent: a mutant is reverted before the next one', async () => {
     const checker = create();
     try {
-      const result = checker.check([replace('bad-return', '{\n  return s.length;\n}', '{\n  return "";\n}'), replace('ok-arith', 's.length', 's.length + 1')]);
+      const result = await checker.check([replace('bad-return', '{\n  return s.length;\n}', '{\n  return "";\n}'), replace('ok-arith', 's.length', 's.length + 1')]);
       expect([...result.keys()]).toEqual(['bad-return']);
-      expect(checker.check([replace('ok-arith', 's.length', 's.length - 1')]).size).toBe(0);
+      expect((await checker.check([replace('ok-arith', 's.length', 's.length - 1')])).size).toBe(0);
     } finally {
       checker.close();
     }
@@ -143,11 +143,11 @@ describe.each(checkers)('%s', (_name, create) => {
     }
   });
 
-  test('records type inputs, including imported declarations and configuration', () => {
+  test('records type inputs, including imported declarations and configuration', async () => {
     const checker = create();
     try {
       checker.equivalent([replace('type-input', 's.length', 's.length + 1')]);
-      checker.check([replace('type-input', 's.length', 's.length + 1')]);
+      await checker.check([replace('type-input', 's.length', 's.length + 1')]);
       expect(checker.inputs.files).toContain(file);
       expect(checker.inputs.files).toContain(join(root, 'tsconfig.json'));
     } finally { checker.close(); }
@@ -165,10 +165,10 @@ describe.skipIf(!bunVersion)('Bun (bun check) with a tsconfig other than the roo
   // tsconfig.loose.json extends tsconfig.json, turning strict off.
   const loose = join(root, 'tsconfig.loose.json');
 
-  test('checks with that tsconfig', () => {
+  test('checks with that tsconfig', async () => {
     const mutant = replace('undefined-return', 's.length', 'undefined');
-    expect([...createBunChecker({ root, tsconfig: join(root, 'tsconfig.json') }, bunVersion).check([mutant]).keys()]).toEqual(['undefined-return']);
-    expect(createBunChecker({ root, tsconfig: loose }, bunVersion).check([mutant]).size).toBe(0);
+    expect([...(await createBunChecker({ root, tsconfig: join(root, 'tsconfig.json') }, bunVersion).check([mutant])).keys()]).toEqual(['undefined-return']);
+    expect((await createBunChecker({ root, tsconfig: loose }, bunVersion).check([mutant])).size).toBe(0);
   });
 
   test('records the tsconfig and every file it extends as inputs', () => {
@@ -287,11 +287,11 @@ describe.each(backends)('%s: equivalent mutants', (_name, create) => {
     }
   });
 
-  test('type checking still works after the equivalence queries', () => {
+  test('type checking still works after the equivalence queries', async () => {
     const checker = create();
     try {
       checker.equivalent([unchain('box?.value')]);
-      expect([...checker.check([unchain('box?.maybe'), unchain('box?.value')]).keys()]).toEqual(['box?.maybe']);
+      expect([...(await checker.check([unchain('box?.maybe'), unchain('box?.value')])).keys()]).toEqual(['box?.maybe']);
     } finally {
       checker.close();
     }

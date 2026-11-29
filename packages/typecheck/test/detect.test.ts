@@ -110,8 +110,8 @@ describe('createTypeChecker', () => {
         console.log(JSON.stringify({ error: error.message }));
       }`;
     // A native API child left running keeps `bun` from exiting.
-    const { stdout, stderr } = spawnSync('bun', ['-e', script], { encoding: 'utf8', timeout: 30_000 });
-    expect(stdout, stderr).not.toBe('');
+    const { stdout, stderr, status, error } = spawnSync('bun', ['-e', script], { encoding: 'utf8', timeout: 30_000 });
+    expect({ status, error }, stderr).toEqual({ status: 0, error: undefined });
     return JSON.parse(stdout);
   };
 

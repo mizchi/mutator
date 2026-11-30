@@ -12,7 +12,8 @@ export type { CheckerOptions, TypeChecker, TypecheckMutant, TypecheckInputs, Typ
 
 export type TypeCheckerOptions = {
   root: string;
-  tsconfig?: string;
+  /** Absolute path of the tsconfig to check with (default: `<root>/tsconfig.json`). */
+  tsconfig?: string | undefined;
   /** The project runs on Bun: Bun's checker may find the type errors (see createTypeChecker). */
   preferBun?: boolean | undefined;
 };

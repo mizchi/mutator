@@ -50,6 +50,8 @@ export interface MutatorConfig {
   thresholds?: Partial<Thresholds>;
   failOnSurvived?: boolean;
   typecheck?: boolean | 'auto';
+  /** The tsconfig mutants are type-checked with, relative to the project root (default `tsconfig.json`). */
+  typecheckTsconfig?: string;
   /** Weak mutation: skip covered mutants no test infects (default true). */
   weakMutation?: boolean;
   /** Skip coarse mutants that have a finer mutant inside them (`solitary`; default false). */
@@ -140,6 +142,7 @@ const properties = {
   },
   failOnSurvived: { description: 'Exit 2 when a mutant survives.', type: 'boolean' },
   typecheck: { description: 'Type-check mutants before running them.', enum: [true, false, 'auto'] },
+  typecheckTsconfig: { description: 'The tsconfig mutants are type-checked with, relative to the root (default tsconfig.json).', type: 'string' },
   weakMutation: { description: 'Decide covered mutants that no test reaches with a different value as Survived without running them (default true).', type: 'boolean' },
   minimalRelational: { description: 'Mutate relational operators with the subsumption-minimal set (< -> <=, !=, false) and skip replacements a .length / indexOf lower bound proves equivalent (default false).', type: 'boolean' },
   skipHangs: { description: 'Skip mutants that likely hang a loop: reversing a for update, emptying the body a loop advances in (default false).', type: 'boolean' },

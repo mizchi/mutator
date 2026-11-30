@@ -101,6 +101,14 @@ describe('resolveOptions', () => {
     expect((await resolve(project())).run.typecheck).toBeUndefined();
   });
 
+  test('typecheckTsconfig: relative to the root in the config file, to the cwd for --typecheck-tsconfig', async () => {
+    const root = project({ typecheckTsconfig: 'tsconfig.mutants.json' });
+    expect((await resolve(root)).run.typecheckTsconfig).toBe(join(root, 'tsconfig.mutants.json'));
+    const cwd = project();
+    expect((await resolveOptions(['--root', root, '--typecheck-tsconfig', 'config/tsconfig.json'], cwd)).run.typecheckTsconfig).toBe(join(cwd, 'config/tsconfig.json'));
+    expect((await resolve(project())).run.typecheckTsconfig).toBeUndefined();
+  });
+
   test('CLI flags override the config file', async () => {
     const root = project({ since: 'main', scope: 'scope', reporters: ['json'], failOnSurvived: true, arid: false, thresholds: { break: 70, high: 95 } });
     const options = await resolve(root, '--since', 'dev', '--scope', 'node', '--reporter', 'html', '--no-fail-on-survived', '--arid-callee', 'x.*', '--threshold-break', '40');

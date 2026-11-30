@@ -171,6 +171,10 @@
         "auto"
       ]
     },
+    "typecheckTsconfig": {
+      "description": "The tsconfig mutants are type-checked with, relative to the root (default tsconfig.json).",
+      "type": "string"
+    },
     "weakMutation": {
       "description": "Decide covered mutants that no test reaches with a different value as Survived without running them (default true).",
       "type": "boolean"

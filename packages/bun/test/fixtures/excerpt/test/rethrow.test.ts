@@ -6,6 +6,12 @@ test.each([[new Error('boom')], [new Error('boom')], [new TypeError('bad')]])('r
   expect(() => rethrow(error)).toThrow(error);
 });
 
+// Rows of one error get the same name from Bun, and the same id as the rows above.
+const reused = new Error('boom');
+test.each([[reused], [reused]])('rethrows %p', (error) => {
+  expect(() => rethrow(error)).toThrow(error);
+});
+
 // Tests with the same name are told apart by their order.
 test('repeats', () => {
   expect(() => rethrow(new Error('x'))).toThrow();

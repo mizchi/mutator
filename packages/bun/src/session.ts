@@ -388,11 +388,20 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 }
 
-/** The test ids of a reported file, `#n` numbering repeated full names in report order. */
+/**
+ * A full name as its test id holds it: on one line, without the source excerpt (`12 | code`),
+ * caret and stack frames Bun adds to an Error in a title. A name on one line is kept.
+ */
+export function idName(fullName: string): string {
+  if (!fullName.includes('\n')) return fullName;
+  return fullName.replace(/\d+ \|.*|^ *\^$|^ +at .*/gm, '').replace(/\s+/g, ' ').trim();
+}
+
+/** The test ids of a reported file, `#n` numbering repeated names in report order. */
 function* identify(file: JunitFile, root: string): Generator<{ id: string; test: JunitFile['tests'][number] }> {
   const rel = relative(root, resolve(root, file.file));
   const distinct = numberDuplicates();
-  for (const test of file.tests) yield { id: distinct(`${rel}#${test.fullName}`), test };
+  for (const test of file.tests) yield { id: distinct(`${rel}#${idName(test.fullName)}`), test };
 }
 
 /** Every key of every test's bucket. */
@@ -446,6 +455,7 @@ function collectDryRun(outcome: RunOutcome, root: string): DryRunResult {
     const fingerprint = hash(readFileSync(abs, 'utf8'));
     let slot = 0;
     for (const { id, test } of identify(file, root)) {
+      // Bun's own name, which --test-name-pattern matches (the id may differ: idName).
       dry.index.set(id, { moduleId: abs, taskId: test.fullName });
       if (test.state === 'skipped') continue;
       const n = String(slot++);

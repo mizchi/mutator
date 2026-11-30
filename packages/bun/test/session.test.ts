@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HIT_LIMIT_MESSAGE, type Session, classifyRun } from '@mizchi/mutator-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { createBunSession, fitsCommandLine, pathFilter, withFailures } from '../src/session.ts';
+import { createBunSession, fitsCommandLine, idName, pathFilter, withFailures } from '../src/session.ts';
 
 // Only a missing Bun skips; one that fails to start fails the tests.
 const hasBun = (spawnSync('bun', ['--version']).error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT';
@@ -26,6 +26,22 @@ test('a command line fits within the platform limit', () => {
   expect(fitsCommandLine(['bun', long, long], 'win32')).toBe(false);
   // There, quotes and backslashes are escaped.
   expect(fitsCommandLine(['bun', '"'.repeat(17_000)], 'win32')).toBe(false);
+});
+
+test('a test id holds an Error in the name without its source excerpt, caret and stack frames', () => {
+  // As Bun names `test.each([[new Error('boom')]])('rethrows %p', ...)`.
+  const named = (line: number, path: string) =>
+    `rethrows ${line - 1} | \n${line} | test.each([[new Error('boom')]])('rethrows %p', (e) => {\n                     ^\nerror: boom\n      at ${path}:${line}:22\n`;
+  // Lines inserted above the test, or another checkout, leave the id as it was.
+  expect(idName(named(4, '/p/a.test.ts'))).toBe('rethrows error: boom');
+  expect(idName(named(100, '/q/a.test.ts'))).toBe('rethrows error: boom');
+  // Padded line numbers; the error's properties and its cause; a caret and `at` in a message.
+  const cause = ' 9 | a\n10 | b\n     ^\nerror: outer\n status: 500\n      at f (/p/a.test.ts:10:5)\n\n10 | b\n     ^\nTypeError: no ^ at 2\n      at /p/a.test.ts:10:10\n';
+  expect(idName(`fails ${cause}`)).toBe('fails error: outer status: 500 TypeError: no ^ at 2');
+  // Other names over several lines are joined on one line, with carets of their own; a name on
+  // one line is kept.
+  expect(idName('big {\n  ^ a ^\n}')).toBe('big { ^ a ^ }');
+  expect(idName('  keeps  its spaces | 1 | ')).toBe('  keeps  its spaces | 1 | ');
 });
 
 test('a selected failure of the first run counts next to a different one in the rerun', () => {
@@ -252,6 +268,23 @@ describe.skipIf(!hasBun)('bun session', { timeout: 60_000 }, () => {
     } finally {
       if (process.env.MUTATOR_TEST_ONCE) rmSync(dirname(process.env.MUTATOR_TEST_ONCE), { recursive: true, force: true });
       delete process.env.MUTATOR_TEST_ONCE;
+      await session.close();
+    }
+  });
+
+  test('a test named with an Error has an id on one line, without line numbers or paths', async () => {
+    const root = fixture('excerpt');
+    const session = await createBunSession({ root, targets: [join(root, 'src/rethrow.ts')] });
+    try {
+      const dry = await session.dryRun();
+      expect(dry.failed).toEqual([]);
+      // The repeated name is numbered.
+      const T = 'test/rethrow.test.ts';
+      const [boom2, bad] = [`${T}#rethrows error: boom#2`, `${T}#rethrows TypeError: bad`];
+      expect(dry.tests.map((t) => t.id)).toEqual([`${T}#rethrows error: boom`, boom2, bad]);
+      const mutant = session.mutants().find((m) => m.original.includes('throw error') && m.replacement === '{}')!;
+      expect(await session.runMutant(mutant.key, [boom2, bad], { timeoutMs: 10_000, earlyExit: false })).toMatchObject({ status: 'Killed', killedBy: [boom2, bad] });
+    } finally {
       await session.close();
     }
   });

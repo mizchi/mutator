@@ -445,6 +445,7 @@ Use the `[test]` table shown above for discovery settings. In 0.5.0 the adapter 
 - The sources are instrumented once, in the CLI process. Every dry run and every mutant run is a separate `bun test --isolate` process with a preload that serves the instrumented sources through a runtime plugin, installs the mutant switch and attributes hits to the running test. Bun starts in milliseconds, so a mutant run of a small project takes a few tens of milliseconds.
 - `--isolate` gives each test file a fresh global and module registry, so static mutants are attributed to every file that loads them. Dry runs use `--parallel` (up to `--max-workers` processes); mutants run in one process, killed with its process group on timeout.
 - Bun's hooks receive no test context: tests are numbered in the order they start and paired with the tests of Bun's JUnit report, which lists them in declaration order. `test.concurrent`, retried tests or a count that does not match fall back to crediting the file's hits to each of its tests, which costs runs but not verdicts.
+- Bun names a test whose title formats an Error (`%p`) with a source excerpt and stack frames. Test ids leave out those lines, which hold line numbers and absolute paths, and keep the rest of the name on one line.
 
 **Not supported**
 

@@ -38,9 +38,11 @@ test('a test id holds an Error in the name without its source excerpt, caret and
   // Padded line numbers; the error's properties and its cause; a caret and `at` in a message.
   const cause = ' 9 | a\n10 | b\n     ^\nerror: outer\n status: 500\n      at f (/p/a.test.ts:10:5)\n\n10 | b\n     ^\nTypeError: no ^ at 2\n      at /p/a.test.ts:10:10\n';
   expect(idName(`fails ${cause}`)).toBe('fails error: outer status: 500 TypeError: no ^ at 2');
+  // Text like an excerpt line is kept outside one.
+  expect(idName('rethrows\nerror: expected 1 | 2\n')).toBe('rethrows error: expected 1 | 2');
   // Other names over several lines are joined on one line, with carets of their own; a name on
   // one line is kept.
-  expect(idName('big {\n  ^ a ^\n}')).toBe('big { ^ a ^ }');
+  expect(idName('big {\n  1 | 2\n  ^ a ^\n}')).toBe('big { 1 | 2 ^ a ^ }');
   expect(idName('  keeps  its spaces | 1 | ')).toBe('  keeps  its spaces | 1 | ');
 });
 

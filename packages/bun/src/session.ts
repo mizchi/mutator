@@ -389,12 +389,13 @@ function escapeRegExp(s: string): string {
 }
 
 /**
- * A full name as its test id holds it: on one line, without the source excerpt (`12 | code`),
- * caret and stack frames Bun adds to an Error in a title. A name on one line is kept.
+ * A full name as its test id holds it: on one line, without the source excerpt (`12 | code`
+ * lines up to a caret line) and stack frames Bun adds to an Error in a title. A name on one
+ * line is kept.
  */
 export function idName(fullName: string): string {
   if (!fullName.includes('\n')) return fullName;
-  return fullName.replace(/\d+ \|.*|^ *\^$|^ +at .*/gm, '').replace(/\s+/g, ' ').trim();
+  return fullName.replace(/\d+ \|.*(?:\n *\d+ \|.*)*\n *\^$|^ +at .*/gm, '').replace(/\s+/g, ' ').trim();
 }
 
 /** The test ids of a reported file, `#n` numbering repeated names in report order. */

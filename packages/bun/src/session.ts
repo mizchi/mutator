@@ -398,11 +398,17 @@ export function idName(fullName: string): string {
   return fullName.replace(/\d+ \|.*(?:\n *\d+ \|.*)*\n *\^$|^ +at .*:\d+:\d+\)?$/gm, '').replace(/\s+/g, ' ').trim();
 }
 
-/** The test ids of a reported file, `#n` numbering repeated names in report order. */
-function* identify(file: JunitFile, root: string): Generator<{ id: string; test: JunitFile['tests'][number] }> {
+/**
+ * The test ids of a reported file, `#n` numbering repeated names. The report lists concurrent
+ * tests in the order they end, so names idName makes equal are numbered in the order of Bun's
+ * own names; equal ones keep report order.
+ */
+export function* identify(file: JunitFile, root: string): Generator<{ id: string; test: JunitFile['tests'][number] }> {
   const rel = relative(root, resolve(root, file.file));
   const distinct = numberDuplicates();
-  for (const test of file.tests) yield { id: distinct(`${rel}#${idName(test.fullName)}`), test };
+  const byName = [...file.tests].sort((a, b) => (a.fullName < b.fullName ? -1 : a.fullName > b.fullName ? 1 : 0));
+  const ids = new Map(byName.map((test) => [test, distinct(`${rel}#${idName(test.fullName)}`)]));
+  for (const test of file.tests) yield { id: ids.get(test)!, test };
 }
 
 /** Every key of every test's bucket. */

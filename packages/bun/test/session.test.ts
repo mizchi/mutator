@@ -5,7 +5,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HIT_LIMIT_MESSAGE, type Session, classifyRun } from '@mizchi/mutator-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { createBunSession, fitsCommandLine, idName, pathFilter, withFailures } from '../src/session.ts';
+import type { JunitTest } from '../src/junit.ts';
+import { createBunSession, fitsCommandLine, idName, identify, pathFilter, withFailures } from '../src/session.ts';
 
 // Only a missing Bun skips; one that fails to start fails the tests.
 const hasBun = (spawnSync('bun', ['--version']).error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT';
@@ -45,6 +46,21 @@ test('a test id holds an Error in the name without its source excerpt, caret and
   // one line is kept.
   expect(idName('big {\n  1 | 2\n  ^ a ^\n}')).toBe('big { 1 | 2 ^ a ^ }');
   expect(idName('  keeps  its spaces | 1 | ')).toBe('  keeps  its spaces | 1 | ');
+});
+
+test('tests whose ids would be equal keep their numbers in any report order', () => {
+  // Concurrent tests are reported in the order they end.
+  const named = (fullName: string): JunitTest => ({ fullName, state: 'passed', durationMs: 0, messages: [] });
+  const idsOf = (tests: JunitTest[], of: JunitTest[]) => {
+    const ids = new Map([...identify({ file: 'a.test.ts', tests }, '/p')].map(({ id, test }) => [test, id]));
+    return of.map((test) => ids.get(test));
+  };
+  const [a, b] = [named('x 1 | a\n    ^\nerror: boom\n'), named('x 1 | a\n        ^\nerror: boom\n')];
+  expect(idsOf([a, b], [a, b])).toEqual(['a.test.ts#x error: boom#2', 'a.test.ts#x error: boom']);
+  expect(idsOf([b, a], [a, b])).toEqual(['a.test.ts#x error: boom#2', 'a.test.ts#x error: boom']);
+  // Equal names keep report order.
+  const [y1, y2] = [named('y'), named('y')];
+  expect(idsOf([y1, y2], [y1, y2])).toEqual(['a.test.ts#y', 'a.test.ts#y#2']);
 });
 
 test('a selected failure of the first run counts next to a different one in the rerun', () => {
@@ -281,10 +297,10 @@ describe.skipIf(!hasBun)('bun session', { timeout: 60_000 }, () => {
     try {
       const dry = await session.dryRun();
       expect(dry.failed).toEqual([]);
-      // The repeated name is numbered.
+      // The repeated name is numbered in the order of Bun's own names.
       const T = 'test/rethrow.test.ts';
       const [boom2, bad] = [`${T}#rethrows error: boom#2`, `${T}#rethrows TypeError: bad`];
-      expect(dry.tests.map((t) => t.id)).toEqual([`${T}#rethrows error: boom`, boom2, bad]);
+      expect(dry.tests.map((t) => t.id)).toEqual([boom2, `${T}#rethrows error: boom`, bad]);
       const mutant = session.mutants().find((m) => m.original.includes('throw error') && m.replacement === '{}')!;
       expect(await session.runMutant(mutant.key, [boom2, bad], { timeoutMs: 10_000, earlyExit: false })).toMatchObject({ status: 'Killed', killedBy: [boom2, bad] });
     } finally {

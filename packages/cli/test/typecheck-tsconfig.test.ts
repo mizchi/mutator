@@ -120,15 +120,18 @@ describe('typecheckTsconfig', { timeout: 120_000 }, () => {
 
   test('an absolute path under an aliased root is the same tsconfig as the relative one under the real root', async () => {
     const root = project();
+    // In a directory of its own, under a name the root has no file of: the path is more than the file's name.
+    mkdirSync(join(root, 'config'));
+    writeFileSync(join(root, 'config/tsconfig.loose.json'), JSON.stringify({ extends: '../tsconfig.mutants.json' }));
     const alias = `${root}-alias`;
     roots.push(alias);
     symlinkSync(realpathSync.native(root), alias, 'junction');
     const logs: string[] = [];
     // As the CLI passes it: absolute, below the root as the user spelled it.
-    const aliased = await runMutation({ root: alias, concurrency: 1, typecheckTsconfig: join(alias, 'tsconfig.mutants.json'), log: (m) => logs.push(m) });
+    const aliased = await runMutation({ root: alias, concurrency: 1, typecheckTsconfig: join(alias, 'config/tsconfig.loose.json'), log: (m) => logs.push(m) });
     expect(logs.filter((m) => m.startsWith('typecheck failed'))).toEqual([]);
-    expect(count(aliased.entries, 'CompileError')).toBeGreaterThan(0);
-    const direct = await runMutation({ root: realpathSync.native(root), concurrency: 1, typecheckTsconfig: 'tsconfig.mutants.json' });
+    expect(count(aliased.entries, 'CompileError')).toBe(count((await runMutation({ root, concurrency: 1, typecheckTsconfig: 'tsconfig.mutants.json', snapshotPath: join(root, '.mutator/flat.json') })).entries, 'CompileError'));
+    const direct = await runMutation({ root: realpathSync.native(root), concurrency: 1, typecheckTsconfig: 'config/tsconfig.loose.json' });
     expect(direct.executed).toBe(0);
     expect(statuses(direct.entries)).toEqual(statuses(aliased.entries));
   });

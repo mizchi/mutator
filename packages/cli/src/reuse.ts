@@ -43,6 +43,7 @@ export function environmentFiles(root: string, extra: readonly string[] = []): s
 /** Settings that can change mutation placement, coverage or verdicts. */
 export function mutationSettings(options: RunOptions, setup: { runner: Runner; arid: InstrumentOptions['arid']; plugins: { fingerprint: unknown } }): string {
   const { runner, arid, plugins } = setup;
+  // Naming the default is the default: an absent option and `tsconfig.json` give the same environment.
   const typecheckTsconfig = namedTsconfig(options);
   return JSON.stringify({
     runner,
@@ -50,7 +51,7 @@ export function mutationSettings(options: RunOptions, setup: { runner: Runner; a
     callGraph: options.callGraph ?? false,
     typecheck: options.typecheck ?? 'auto',
     compilerConfig: options.typecheck === false ? undefined : compilerConfigKey(options.root),
-    ...(typecheckTsconfig !== undefined ? { typecheckTsconfig } : {}),
+    ...(typecheckTsconfig !== undefined && typecheckTsconfig !== 'tsconfig.json' ? { typecheckTsconfig } : {}),
     plugins: plugins.fingerprint,
     excluded: options.excludedMutators ?? [],
     enabled: [...(options.enabledMutators ?? [])].sort(),

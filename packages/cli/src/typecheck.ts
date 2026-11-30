@@ -14,13 +14,12 @@ const real = (path: string): string => {
 /**
  * The tsconfig a run names for the type check, relative to the real path of its root (as `runMutation`
  * resolves it, so the compiler finds the mutated files in its program however the root is spelled).
- * Undefined when nothing reads it: the type check is off, or it is `<root>/tsconfig.json`, the default.
+ * Undefined when the run names none, or nothing reads it (the type check is off).
  */
 export function namedTsconfig(options: { root: string; typecheck?: boolean | 'auto'; typecheckTsconfig?: string }): string | undefined {
   if (options.typecheck === false || options.typecheckTsconfig === undefined) return undefined;
   const path = resolve(options.root, options.typecheckTsconfig);
-  const named = relative(real(resolve(options.root)), join(real(dirname(path)), basename(path)));
-  return named === 'tsconfig.json' ? undefined : named;
+  return relative(real(resolve(options.root)), join(real(dirname(path)), basename(path)));
 }
 
 /** Mutant key -> first new type error, and mutant key -> `equivalent: ...` (proven by types). */

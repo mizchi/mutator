@@ -399,16 +399,14 @@ export function idName(fullName: string): string {
 }
 
 /**
- * The test ids of a reported file, `#n` numbering repeated names. The report lists concurrent
- * tests in the order they end, so names idName makes equal are numbered in the order of Bun's
- * own names; equal ones keep report order.
+ * The test ids of a reported file, `#n` numbering repeated names in report order: declaration
+ * order, also in a report --bail cut short. Concurrent tests are reported as they end, so those
+ * sharing a name can swap numbers between runs.
  */
-export function* identify(file: JunitFile, root: string): Generator<{ id: string; test: JunitFile['tests'][number] }> {
+function* identify(file: JunitFile, root: string): Generator<{ id: string; test: JunitFile['tests'][number] }> {
   const rel = relative(root, resolve(root, file.file));
   const distinct = numberDuplicates();
-  const byName = [...file.tests].sort((a, b) => (a.fullName < b.fullName ? -1 : a.fullName > b.fullName ? 1 : 0));
-  const ids = new Map(byName.map((test) => [test, distinct(`${rel}#${idName(test.fullName)}`)]));
-  for (const test of file.tests) yield { id: ids.get(test)!, test };
+  for (const test of file.tests) yield { id: distinct(`${rel}#${idName(test.fullName)}`), test };
 }
 
 /** Every key of every test's bucket. */

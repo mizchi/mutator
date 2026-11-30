@@ -5,3 +5,11 @@ import { rethrow } from '../src/rethrow.ts';
 test.each([[new Error('boom')], [new Error('boom')], [new TypeError('bad')]])('rethrows %p', (error) => {
   expect(() => rethrow(error)).toThrow(error);
 });
+
+// Tests with the same name are told apart by their order.
+test('repeats', () => {
+  expect(() => rethrow(new Error('x'))).toThrow();
+});
+test('repeats', () => {
+  expect(() => rethrow(new Error('x'))).toThrow();
+});

@@ -281,13 +281,19 @@ describe.skipIf(!hasBun)('bun session', { timeout: 60_000 }, () => {
     try {
       const dry = await session.dryRun();
       expect(dry.failed).toEqual([]);
-      // The repeated name is numbered.
-      const T = 'test/rethrow.test.ts';
-      const [boom2, bad] = [`${T}#rethrows error: boom#2`, `${T}#rethrows TypeError: bad`];
-      expect(dry.tests.map((t) => t.id)).toEqual([`${T}#rethrows error: boom`, boom2, bad]);
+      // Repeated names are numbered.
+      const [C, T] = ['test/concurrent.test.ts', 'test/rethrow.test.ts'];
+      const [boom2, bad, repeats2] = [`${T}#rethrows error: boom#2`, `${T}#rethrows TypeError: bad`, `${T}#repeats#2`];
+      expect(dry.tests.map((t) => t.id)).toEqual([`${C}#ends error: late`, `${C}#ends error: late#2`, `${T}#rethrows error: boom`, boom2, bad, `${T}#repeats`, repeats2]);
       const mutant = session.mutants().find((m) => m.original.includes('throw error') && m.replacement === '{}')!;
-      expect(await session.runMutant(mutant.key, [boom2, bad], { timeoutMs: 10_000, earlyExit: false })).toMatchObject({ status: 'Killed', killedBy: [boom2, bad] });
+      expect(await session.runMutant(mutant.key, [boom2, bad, repeats2], { timeoutMs: 10_000, earlyExit: false })).toMatchObject({ status: 'Killed', killedBy: [boom2, bad, repeats2] });
+      // Concurrent tests keep their ids when they end in the other order, and in a report --bail
+      // cut short: here the second one fails first, and the first one is left out.
+      process.env.MUTATOR_TEST_SWAP = '1';
+      const swapped = await session.runMutant('no-such-mutant', [`${C}#ends error: late#2`], { timeoutMs: 10_000, isStatic: true });
+      expect(swapped).toMatchObject({ status: 'Killed', killedBy: [`${C}#ends error: late#2`] });
     } finally {
+      delete process.env.MUTATOR_TEST_SWAP;
       await session.close();
     }
   });

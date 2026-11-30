@@ -361,8 +361,8 @@ export async function createBunSession(options: BunSessionOptions): Promise<Sess
       if (noOutput(outcome)) return { status: 'RuntimeError', killedBy: [], durationMs };
       measure(outcome);
       // A selected test that failed in the first run counts, also when it passes in the rerun.
-      const report = runReport(outcome, root, testIds);
-      return { ...classifyRun(first ? withFailures(report, runReport(first, root, testIds)) : report), durationMs };
+      const report = runReport(outcome, root, testIds, locations);
+      return { ...classifyRun(first ? withFailures(report, runReport(first, root, testIds, locations)) : report), durationMs };
     },
 
     async close() {
@@ -399,14 +399,24 @@ export function idName(fullName: string): string {
 }
 
 /**
- * The test ids of a reported file, `#n` numbering repeated names in report order: declaration
- * order, also in a report --bail cut short. Concurrent tests are reported as they end, so those
- * sharing a name can swap numbers between runs.
+ * The test ids of a reported file, `#n` numbering repeated names in report order. A mutant
+ * run's report lists concurrent tests in the order they end, and --bail leaves out tests that
+ * did not run: there a test takes the id of the dry run's `index` that has its full name.
  */
-function* identify(file: JunitFile, root: string): Generator<{ id: string; test: JunitFile['tests'][number] }> {
+function* identify(file: JunitFile, root: string, index?: ReadonlyMap<string, TestLocation>): Generator<{ id: string; test: JunitFile['tests'][number] }> {
   const rel = relative(root, resolve(root, file.file));
   const distinct = numberDuplicates();
-  for (const test of file.tests) yield { id: distinct(`${rel}#${idName(test.fullName)}`), test };
+  for (const test of file.tests) {
+    const name = `${rel}#${idName(test.fullName)}`;
+    yield { id: (index && indexedId(index, name, test.fullName)) ?? distinct(name), test };
+  }
+}
+
+/** The one id numbering `name` in the index with this full name; none when several have it. */
+function indexedId(index: ReadonlyMap<string, TestLocation>, name: string, fullName: string): string | undefined {
+  const ids: string[] = [];
+  for (let n = 1, id = name; index.has(id); id = `${name}#${++n}`) if (index.get(id)!.taskId === fullName) ids.push(id);
+  return ids.length === 1 ? ids[0] : undefined;
 }
 
 /** Every key of every test's bucket. */
@@ -514,7 +524,7 @@ function leftOut(
   let selectedFailed = false;
   let otherFailed = false;
   for (const file of outcome.junit ?? []) {
-    for (const { id, test } of identify(file, root)) {
+    for (const { id, test } of identify(file, root, locations)) {
       if (test.state === 'skipped') continue;
       ran.add(id);
       if (test.state !== 'failed') continue;
@@ -544,10 +554,10 @@ export function fitsCommandLine(argv: readonly string[], platform: NodeJS.Platfo
 }
 
 /** The run as classifyRun reads it. */
-function runReport(outcome: RunOutcome, root: string, testIds: readonly string[]): RunReport {
+function runReport(outcome: RunOutcome, root: string, testIds: readonly string[], locations: ReadonlyMap<string, TestLocation>): RunReport {
   const tests: RunReport['tests'][number][] = [];
   for (const file of outcome.junit ?? []) {
-    for (const { id, test } of identify(file, root)) tests.push({ id, failed: test.state === 'failed', messages: test.messages });
+    for (const { id, test } of identify(file, root, locations)) tests.push({ id, failed: test.state === 'failed', messages: test.messages });
   }
   // A file that failed to load is missing from the report; the preload's record tells.
   const fileErrors: RunReport['fileErrors'][number][] = [];

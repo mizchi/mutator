@@ -15,7 +15,9 @@ import type { CheckerOptions, TypeChecker, TypecheckInputs, TypecheckMutant } fr
 const script = (name: string) => fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? `./${name}.ts` : `./${name}.js`, import.meta.url));
 const CHECK_SCRIPT = script('bun-check');
 const INPUTS_SCRIPT = script('bun-inputs');
-const BUN = process.versions.bun ? process.execPath : 'bun';
+/** This process runs on Bun. */
+export const ON_BUN = process.versions.bun !== undefined;
+const BUN = ON_BUN ? process.execPath : 'bun';
 
 /**
  * Source bytes per build, counted once per mutant: a build costs about the same whatever its size
@@ -184,6 +186,8 @@ const bun = (root: string, args: readonly string[]) => spawnSync(BUN, args, { cw
 
 /** The TypeScript version Bun type-checks with; undefined without `bun` or without its checker (before Bun 1.4). */
 export const bunTypescriptVersion = (root: string): string | undefined => {
+  // On Bun, this process is the `bun` that would be asked.
+  if (ON_BUN) return process.versions.typescript;
   const { status, stdout } = bun(root, ['-p', 'process.versions.typescript']);
   if (status !== 0) return undefined;
   const version = stdout.trim();

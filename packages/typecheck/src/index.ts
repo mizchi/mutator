@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fork } from 'node:child_process';
-import { bunTypescriptVersion, createBunChecker, withBunErrors } from './bun.ts';
+import { ON_BUN, bunTypescriptVersion, createBunChecker, withBunErrors } from './bun.ts';
 import { createClassicChecker } from './classic.ts';
 import { createNativeChecker } from './native.ts';
 import type { TypeChecker, TypecheckMutant } from './types.ts';
@@ -26,6 +26,8 @@ export type TypeCheckerOptions = {
  * With `preferBun`, Bun's checker also finds the type errors when it bundles the project's
  * TypeScript major: it checks a batch of mutants per build, far faster, with the same verdicts;
  * equivalences still come from the project's TypeScript.
+ * Running on Bun, Bun's checker alone for >= 7, without equivalences: the native API reads Node's
+ * pipe handles (`child.stdout._handle.fd`), which Bun's child processes lack.
  * Undefined when the project has no tsconfig, or neither of those.
  */
 export async function createTypeChecker(options: TypeCheckerOptions): Promise<TypeChecker | undefined> {
@@ -45,10 +47,14 @@ export async function createTypeChecker(options: TypeCheckerOptions): Promise<Ty
   const major = Number.parseInt(version, 10);
   let checker: TypeChecker;
   if (major >= 7) {
-    checker = createNativeChecker(await load('typescript/unstable/sync'), { root, tsconfig }, version);
-    const bunVersion = options.preferBun ? bunTypescriptVersion(root) : undefined;
-    if (bunVersion?.startsWith(`${major}.`)) {
-      checker = withBunErrors(checker, createBunChecker({ root, tsconfig, log }, bunVersion));
+    const bunVersion = options.preferBun || ON_BUN ? bunTypescriptVersion(root) : undefined;
+    const bun = bunVersion?.startsWith(`${major}.`) ? createBunChecker({ root, tsconfig, log }, bunVersion) : undefined;
+    if (ON_BUN) {
+      if (!bun) throw new Error(`TypeScript ${version}'s native API runs only on Node.js, and Bun checks with TypeScript ${bunVersion ?? 'none (before Bun 1.4)'}: run mutator with Node.js`);
+      checker = bun;
+    } else {
+      const native = createNativeChecker(await load('typescript/unstable/sync'), { root, tsconfig }, version);
+      checker = bun ? withBunErrors(native, bun) : native;
     }
   } else {
     const ts = await load('typescript');

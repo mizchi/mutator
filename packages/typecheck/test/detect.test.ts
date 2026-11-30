@@ -1,4 +1,5 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,12 +16,18 @@ const roots: string[] = [];
 // Only a missing Bun (or one without its checker) skips the Bun tests.
 const hasBun = bunTypescriptVersion(fixture) !== undefined;
 
-function projectWith(alias: 'typescript6' | 'typescript7'): string {
-  const root = join(tmp, `tc-${alias}-${process.pid}`);
+/** A fresh copy of the fixture with an empty `node_modules`, removed after the tests. */
+function copyFixture(name: string): string {
+  const root = join(tmp, `tc-${name}-${process.pid}`);
   roots.push(root);
   rmSync(root, { recursive: true, force: true });
   cpSync(fixture, root, { recursive: true });
   mkdirSync(join(root, 'node_modules'), { recursive: true });
+  return root;
+}
+
+function projectWith(alias: 'typescript6' | 'typescript7'): string {
+  const root = copyFixture(alias);
   symlinkSync(dirname(require.resolve(`${alias}/package.json`)), join(root, 'node_modules/typescript'));
   return root;
 }
@@ -89,6 +96,36 @@ describe('createTypeChecker', () => {
     } finally {
       checker!.close();
     }
+  });
+
+  /** createTypeChecker run by `bun` (a child process): its version and verdicts on `mutants`, or its error. */
+  const runOnBun = (root: string, mutants: readonly TypecheckMutant[]) => {
+    const script = `const { createTypeChecker } = await import(${JSON.stringify(new URL('../src/index.ts', import.meta.url).href)});
+      const mutants = ${JSON.stringify(mutants)};
+      try {
+        const checker = await createTypeChecker({ root: ${JSON.stringify(root)} });
+        console.log(JSON.stringify({ version: checker.version, errors: [...(await checker.check(mutants)).keys()], equivalent: [...checker.equivalent(mutants).keys()] }));
+        checker.close();
+      } catch (error) {
+        console.log(JSON.stringify({ error: error.message }));
+      }`;
+    // A native API child left running keeps `bun` from exiting.
+    const { stdout, stderr, status, error } = spawnSync('bun', ['-e', script], { encoding: 'utf8', timeout: 30_000 });
+    expect({ status, error }, stderr).toEqual({ status: 0, error: undefined });
+    return JSON.parse(stdout);
+  };
+
+  test.skipIf(!hasBun)('on Bun, Bun\'s checker alone checks TypeScript 7, whose native API needs Node.js', () => {
+    const root = projectWith('typescript7');
+    const { bad, fine, eq } = mutantsIn(root);
+    expect(runOnBun(root, [bad, fine, eq])).toEqual({ version: expect.stringMatching(/^7\.\d+\.\d+ via bun check$/), errors: ['bad'], equivalent: [] });
+  });
+
+  test.skipIf(!hasBun)('on Bun, a TypeScript major other than its checker\'s is an error naming Node.js', () => {
+    const root = copyFixture('ts99');
+    mkdirSync(join(root, 'node_modules/typescript'));
+    writeFileSync(join(root, 'node_modules/typescript/package.json'), JSON.stringify({ version: '99.0.0' }));
+    expect(runOnBun(root, []).error).toMatch(/^TypeScript 99\.0\.0's native API runs only on Node\.js, .*: run mutator with Node\.js$/);
   });
 
   test('returns undefined without typescript or tsconfig', async () => {

@@ -408,18 +408,26 @@ function* identify(file: JunitFile, root: string, index?: ReadonlyMap<string, Te
   const rel = relative(root, resolve(root, file.file));
   const distinct = numberDuplicates();
   const seen = new Map<string, number>();
+  const indexed = new Map<string, ReadonlyMap<string, readonly string[]>>();
   for (const test of file.tests) {
     const name = `${rel}#${idName(test.fullName)}`;
     const nth = seen.get(test.fullName) ?? 0;
     seen.set(test.fullName, nth + 1);
-    yield { id: (index && indexedId(index, name, test.fullName, nth)) ?? distinct(name), test };
+    if (index && !indexed.has(name)) indexed.set(name, idsByFullName(index, name));
+    yield { id: indexed.get(name)?.get(test.fullName)?.[nth] ?? distinct(name), test };
   }
 }
 
-/** The nth id numbering `name` in the index with this full name. */
-function indexedId(index: ReadonlyMap<string, TestLocation>, name: string, fullName: string, nth: number): string | undefined {
-  for (let n = 1, id = name; index.has(id); id = `${name}#${++n}`) if (index.get(id)!.taskId === fullName && nth-- === 0) return id;
-  return undefined;
+/** The ids numbering `name` in the index, by full name, in order. */
+function idsByFullName(index: ReadonlyMap<string, TestLocation>, name: string): Map<string, string[]> {
+  const ids = new Map<string, string[]>();
+  for (let n = 1, id = name; index.has(id); id = `${name}#${++n}`) {
+    const { taskId } = index.get(id)!;
+    const same = ids.get(taskId);
+    if (same) same.push(id);
+    else ids.set(taskId, [id]);
+  }
+  return ids;
 }
 
 /** Every key of every test's bucket. */

@@ -106,6 +106,18 @@ describe('typecheckTsconfig', { timeout: 120_000 }, () => {
     expect(statuses(strict.entries)).toEqual(statuses((await runMutation({ root, concurrency: 1, snapshotPath: join(root, '.mutator/own.json') })).entries));
   });
 
+  test('naming tsconfig.json is the default, but then it has to exist', async () => {
+    const root = project();
+    const own = await runMutation({ root, concurrency: 1 });
+    const named = await runMutation({ root, concurrency: 1, typecheckTsconfig: 'tsconfig.json' });
+    expect(named.executed).toBe(0);
+    expect(statuses(named.entries)).toEqual(statuses(own.entries));
+    rmSync(join(root, 'tsconfig.json'));
+    await expect(runMutation({ root, concurrency: 1, typecheckTsconfig: 'tsconfig.json' })).rejects.toThrow(`typecheck tsconfig not found: ${join(realpathSync.native(root), 'tsconfig.json')}`);
+    // Not named, a missing tsconfig.json only turns the type check off.
+    expect(count((await runMutation({ root, concurrency: 1 })).entries, 'CompileError')).toBe(0);
+  });
+
   test('an absolute path under an aliased root is the same tsconfig as the relative one under the real root', async () => {
     const root = project();
     const alias = `${root}-alias`;

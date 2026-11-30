@@ -259,8 +259,10 @@ export async function runMutation(options: RunOptions): Promise<Report> {
   const log = options.log ?? (() => {});
   const named = namedTsconfig(options);
   const tsconfig = named === undefined ? undefined : resolve(root, named);
-  // A missing tsconfig turns the type check off (`auto`): a named one that is missing is a mistake.
-  if (tsconfig !== undefined && !isFile(tsconfig)) throw new ConfigError(`typecheck tsconfig not found: ${tsconfig}`);
+  // A missing tsconfig.json turns the type check off (`auto`): a named file that is missing is a mistake, also when it names the default.
+  if (options.typecheckTsconfig !== undefined && options.typecheck !== false && !isFile(tsconfig ?? join(root, 'tsconfig.json'))) {
+    throw new ConfigError(`typecheck tsconfig not found: ${tsconfig ?? join(root, 'tsconfig.json')}`);
+  }
   const { files, plugins, arid, instrumentOptions, runner, sessionOptions } = await resolveSetup(root, options, log);
   const session = await createRunnerSession(runner, sessionOptions);
   // In a Bun project, Bun's checker may find the type errors (see createTypeChecker).

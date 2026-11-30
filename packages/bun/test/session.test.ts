@@ -287,19 +287,14 @@ describe.skipIf(!hasBun)('bun session', { timeout: 60_000 }, () => {
       expect(dry.tests.map((t) => t.id)).toEqual([`${C}#ends error: late`, `${C}#ends error: late#2`, `${T}#rethrows error: boom`, boom2, bad, `${T}#rethrows error: boom#3`, boom4, `${T}#repeats`, repeats2]);
       const mutant = session.mutants().find((m) => m.original.includes('throw error') && m.replacement === '{}')!;
       expect(await session.runMutant(mutant.key, [boom2, bad, boom4, repeats2], { timeoutMs: 10_000, earlyExit: false })).toMatchObject({ status: 'Killed', killedBy: [boom2, bad, boom4] });
-      // An index from another checkout has other paths in Bun's names: they are numbered again.
-      const other = await createBunSession({ root, targets: [join(root, 'src/rethrow.ts')] });
-      try {
-        other.useTestIndex(new Map([...dry.index].map(([id, location]) => [id, { ...location, taskId: location.taskId.replaceAll(root, '/elsewhere') }])));
-        expect(await other.runMutant(mutant.key, [boom2], { timeoutMs: 10_000 })).toMatchObject({ status: 'Killed', killedBy: [boom2] });
-      } finally {
-        await other.close();
-      }
       // Concurrent tests keep their ids when they end in the other order, and in a report --bail
       // cut short: here the second one fails first, and the first one is left out.
       process.env.MUTATOR_TEST_SWAP = '1';
       const swapped = await session.runMutant('no-such-mutant', [`${C}#ends error: late#2`], { timeoutMs: 10_000, isStatic: true });
       expect(swapped).toMatchObject({ status: 'Killed', killedBy: [`${C}#ends error: late#2`] });
+      // An index from another checkout has other paths in Bun's names: they are numbered again.
+      session.useTestIndex(new Map([...dry.index].map(([id, location]) => [id, { ...location, taskId: location.taskId.replaceAll(root, '/elsewhere') }])));
+      expect(await session.runMutant(mutant.key, [boom2], { timeoutMs: 10_000 })).toMatchObject({ status: 'Killed', killedBy: [boom2] });
     } finally {
       delete process.env.MUTATOR_TEST_SWAP;
       await session.close();

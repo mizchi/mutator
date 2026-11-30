@@ -1,6 +1,10 @@
 // A stand-in for bun-check.ts, for runBatches: answers each batch with its `bad*` mutants as type
 // errors, never answers a batch with a `hang*` mutant (like a build that spins), and dies on `crash*`.
+// argv: a file to append its pid to, if any.
+import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+
+if (process.argv[2]) appendFileSync(process.argv[2], `${process.pid}\n`);
 
 const lines = createInterface({ input: process.stdin });
 lines.once('close', () => process.exit(0));

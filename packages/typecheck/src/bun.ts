@@ -77,7 +77,8 @@ const workerCount = () => Math.max(1, Math.min(Math.floor(availableParallelism()
 type Worker = {
   /** The verdicts of `batch`; undefined when its build does not end within `timeoutMs` (the worker is stopped). */
   check(batch: Batch, timeoutMs: number): Promise<[string, string][] | undefined>;
-  close(): void;
+  /** Kills the worker, and returns once its process has exited: Windows keeps the directory of a live process. */
+  close(): Promise<void>;
 };
 
 /** A worker process running `command` in `cwd` (side effect: spawns it); see bun-check.ts. */
@@ -92,6 +93,10 @@ const startWorker = (command: readonly string[], cwd: string): Worker => {
     child.once('close', (code, signal) => resolve(stderr.trim() || `exited with ${signal ?? `code ${code}`}`));
   });
   const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const stop = async () => {
+    child.kill('SIGKILL');
+    await exited;
+  };
   return {
     async check({ mutants, inPlace }, timeoutMs) {
       // Only what bun-check.ts reads: a mutant of the CLI carries more.
@@ -103,13 +108,13 @@ const startWorker = (command: readonly string[], cwd: string): Worker => {
         exited.then(() => undefined),
       ]).finally(() => timer.abort());
       if (reply === 'timeout') {
-        child.kill('SIGKILL');
+        await stop();
         return undefined;
       }
       if (reply === undefined) throw new Error(`bun ${basename(command[1] ?? '')} failed: ${await exited}`);
       return JSON.parse(reply) as [string, string][];
     },
-    close: () => child.stdin.end(),
+    close: stop,
   };
 };
 
@@ -123,6 +128,7 @@ type RunOptions = Readonly<{ workers: number; timeoutMs: number; log: (message: 
  */
 export const runBatches = async (command: readonly string[], cwd: string, batches: readonly Batch[], { workers, timeoutMs, log }: RunOptions): Promise<Map<string, string>> => {
   const queue = [...batches];
+  let failed = false;
   const errors = new Map<string, string>();
   const total = batches.reduce((sum, batch) => sum + batch.mutants.length, 0);
   let builds = batches.length;
@@ -136,6 +142,7 @@ export const runBatches = async (command: readonly string[], cwd: string, batche
       for (let batch = queue.shift(); batch; batch = queue.shift()) {
         worker ??= startWorker(command, cwd);
         const verdicts = await worker.check(batch, timeoutMs);
+        if (failed) break;
         built++;
         if (verdicts === undefined) {
           worker = undefined;
@@ -158,11 +165,11 @@ export const runBatches = async (command: readonly string[], cwd: string, batche
         }
       }
     } catch (error) {
-      // The other workers stop after their current build.
-      queue.length = 0;
+      // The other workers stop after their current build, without retrying it.
+      failed = true;
       throw error;
     } finally {
-      worker?.close();
+      await worker?.close();
     }
   };
   // A worker process starts with its first batch: those beyond the batches start none.

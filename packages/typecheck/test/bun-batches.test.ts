@@ -1,4 +1,6 @@
 // How Bun's checker splits mutants into builds, and runs them on worker processes that may hang.
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
@@ -65,5 +67,31 @@ describe('runBatches', () => {
 
   test('a worker that fails fails the check, with what it wrote on stderr', async () => {
     await expect(run([siblings('ok1'), siblings('crash1'), siblings('ok2')], [], 1)).rejects.toThrow(/^bun fake-bun-worker\.mjs failed: worker crashed$/);
+  });
+
+  test('after a worker fails, the others stop after their current build without retrying it', async () => {
+    const logs: string[] = [];
+    await expect(run([siblings('crash1'), siblings('hang1', 'ok1')], logs)).rejects.toThrow(/worker crashed/);
+    expect(logs).toEqual([]);
+  });
+
+  test('returns once its worker processes have exited, those stopped on a timeout too', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bun-batches-'));
+    try {
+      const file = join(dir, 'pids');
+      await runBatches([...worker, file], cwd, [siblings('ok1'), siblings('hang1')], { workers: 2, timeoutMs: 500, log: () => {} });
+      const pids = readFileSync(file, 'utf8').trim().split('\n').map(Number);
+      const alive = (pid: number) => {
+        try {
+          return process.kill(pid, 0);
+        } catch {
+          return false;
+        }
+      };
+      expect(pids).toHaveLength(2);
+      expect(pids.filter(alive)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

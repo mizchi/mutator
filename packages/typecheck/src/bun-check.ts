@@ -93,7 +93,7 @@ const checkInPlace = async (batch: readonly Located[]): Promise<[string, string]
 };
 
 const lines = createInterface({ input: process.stdin });
-// Closed stdin: bun.ts is done with this worker, or gone; a build that never ends must not keep it.
+// Closed stdin: bun.ts is gone; a build that never ends must not keep this process.
 lines.once('close', () => process.exit(0));
 for await (const line of lines) {
   const { mutants, inPlace } = JSON.parse(line) as { mutants: TypecheckMutant[]; inPlace: boolean };

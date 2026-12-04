@@ -1,10 +1,11 @@
 // Edit sequences found by review: an incremental run must give the same verdicts as a cold run.
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, test } from 'vitest';
 import { formatSummary } from '../src/report.ts';
+import { loadWarmSnapshot } from '../src/reuse.ts';
 import { BaselineError, type Report, runMutation } from '../src/run.ts';
 import { readSnapshot } from '../src/snapshot.ts';
 import { fixtureGit } from './fixture-git.ts';
@@ -348,6 +349,70 @@ describe('worker crashes', () => {
 });
 
 describe('type checking', { timeout: 120_000 }, () => {
+  test('changing an inherited tsconfig rechecks cached kills', async () => {
+    const root = project({
+      'tsconfig.json': JSON.stringify({ extends: './tsconfig.base.json', compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'nodenext' }, include: ['src'] }),
+      'tsconfig.base.json': '{ "extends": ["./strictness.json"] }',
+      'strictness.json': '{ "compilerOptions": { "noUnusedParameters": false } }',
+      'src/a.ts': 'export function inc(n: number): number { return n + 1; }',
+      'test/a.test.ts': "import { expect, test } from 'vitest';\nimport { inc } from '../src/a.ts';\ntest('inc', () => { expect(inc(2)).toBe(3); });\n",
+    });
+    const replacedBody = (report: Report) => report.entries.find((e) => e.mutant.original === '{ return n + 1; }' && e.mutant.replacement === '{ return 0; }');
+    const options = { root, concurrency: 1 };
+    expect(replacedBody(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'run' });
+    expect(replacedBody(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'reuse' });
+    expect((await loadWarmSnapshot(options))?.snapshot).toBeDefined();
+
+    write(root, 'strictness.json', '{ "compilerOptions": { "noUnusedParameters": true } }');
+    await expect(loadWarmSnapshot(options)).rejects.toThrow('another environment');
+    const report = await expectSameAsCold(root);
+    expect(replacedBody(report)).toMatchObject({ status: 'CompileError' });
+  });
+
+  test('switching the directory that defines inherited paths rechecks cached kills', async () => {
+    const aliases = '{ "compilerOptions": { "paths": { "@app/*": ["./*.ts"] } } }';
+    const root = project({
+      'tsconfig.json': JSON.stringify({ extends: './bridge.json', compilerOptions: { strict: true, noEmit: true, module: 'nodenext' }, include: ['src'] }),
+      'bridge.json': '{ "extends": "./loose/base.json" }',
+      'loose/base.json': aliases,
+      'loose/choice.ts': "export type Choice = 'base' | '';",
+      'strict/base.json': aliases,
+      'strict/choice.ts': "export type Choice = 'base';",
+      'src/a.ts': "import type { Choice } from '@app/choice';\nexport function choose(): Choice { return 'base'; }",
+      'test/a.test.ts': "import { expect, test } from 'vitest';\nimport { choose } from '../src/a.ts';\ntest('choose', () => expect(choose()).toBe('base'));\n",
+    });
+    const changedLiteral = (report: Report) => report.entries.find((e) => e.mutant.original === "'base'" && e.mutant.replacement === "''");
+    const options = { root, concurrency: 1 };
+    expect(changedLiteral(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'run' });
+    expect(changedLiteral(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'reuse' });
+
+    write(root, 'bridge.json', '{ "extends": "./strict/base.json" }');
+    expect(changedLiteral(await expectSameAsCold(root))).toMatchObject({ status: 'CompileError' });
+  });
+
+  test('a symlinked root tracks the inherited config used by the checker', async () => {
+    const workspace = project({
+      'real/base.json': '{ "compilerOptions": { "noUnusedParameters": false } }',
+      'linked/base.json': '{ "compilerOptions": { "noUnusedParameters": false } }',
+      'real/app/tsconfig.json': JSON.stringify({ extends: '../base.json', compilerOptions: { strict: true, noEmit: true, module: 'nodenext' }, include: ['src'] }),
+      'real/app/vitest.config.ts': CONFIG,
+      'real/app/src/a.ts': 'export function inc(n: number): number { return n + 1; }',
+      'real/app/test/a.test.ts': "import { expect, test } from 'vitest';\nimport { inc } from '../src/a.ts';\ntest('inc', () => expect(inc(2)).toBe(3));\n",
+    });
+    const root = join(workspace, 'linked/app');
+    const realRoot = join(workspace, 'real/app');
+    symlinkSync(realRoot, root, 'junction');
+    const options = { root, concurrency: 1 };
+    const replacedBody = (report: Report) => report.entries.find((e) => e.mutant.replacement === '{ return 0; }');
+    expect(replacedBody(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'run' });
+    expect(replacedBody(await runMutation({ ...options, root: realRoot }))).toMatchObject({ status: 'Killed', source: 'reuse' });
+    expect((await loadWarmSnapshot(options))?.snapshot).toBeDefined();
+
+    write(workspace, 'real/base.json', '{ "compilerOptions": { "noUnusedParameters": true } }');
+    await expect(loadWarmSnapshot(options)).rejects.toThrow('another environment');
+    expect(replacedBody(await runMutation(options))).toMatchObject({ status: 'CompileError' });
+  });
+
   test('type cache is invalidated by imported declarations without changing the function', async () => {
     const root = project({
       'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noUncheckedIndexedAccess: true, noEmit: true, target: 'es2022', module: 'nodenext', moduleResolution: 'nodenext' }, include: ['src'] }),

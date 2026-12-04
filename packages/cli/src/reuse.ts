@@ -1,9 +1,11 @@
 // Reusing the last run's snapshot: it is valid for the same tool version and environment
 // (Node, lockfiles, tsconfig, runner config, mutation settings), and keeps the results of
 // mutants this run did not decide.
-import { existsSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { type InstrumentOptions, type Mutant, type MutantResult, type RunSnapshot, hash, relativePath as relative } from '@mizchi/mutator-core';
+import { createPathsMatcher, parseTsconfig } from 'get-tsconfig';
 import { type CliSnapshot, type MergedDryRun, type SourceInfo, scopeTable } from './coverage-cache.ts';
 import type { RunOptions } from './run.ts';
 import type { Runner } from './runner.ts';
@@ -14,9 +16,10 @@ import { snapshotFiles } from './snapshot-store.ts';
 // Bump whenever mutators or the snapshot format change (new mutants in unchanged code have
 // no cached coverage), or when cached verdicts may be wrong (0.0.8: static mutants ran
 // without the tests that reached them while running; 0.0.15: verdicts ignored the files and
-// environment variables tests read; 0.0.16: MissingAwait and RegexFlag on by default), so old
+// environment variables tests read; 0.0.16: MissingAwait and RegexFlag on by default;
+// 0.0.17: Vitest could attribute errors from a previous run), so old
 // snapshots are not reused.
-export const SNAPSHOT_VERSION = '0.0.16';
+export const SNAPSHOT_VERSION = '0.0.17';
 
 export const ENV_FILES = ['package.json', 'pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb', 'tsconfig.json', 'pnpm-workspace.yaml'];
 
@@ -36,10 +39,46 @@ export function environmentFiles(root: string, extra: readonly string[] = []): s
   return [...files].sort();
 }
 
-/** Mutation settings change which mutants are placed (and thus covered): part of the environment. */
+/** Settings that can change mutation placement, coverage or verdicts. */
 export function mutationSettings(options: RunOptions, setup: { runner: Runner; arid: InstrumentOptions['arid']; plugins: { fingerprint: unknown } }): string {
   const { runner, arid, plugins } = setup;
-  return JSON.stringify({ runner, arid: arid ?? null, callGraph: options.callGraph ?? false, typecheck: options.typecheck ?? 'auto', plugins: plugins.fingerprint, excluded: options.excludedMutators ?? [], enabled: [...(options.enabledMutators ?? [])].sort(), skipSubsumed: options.skipSubsumed ?? false, skipHangs: options.skipHangs ?? false, minimalRelational: options.minimalRelational ?? false, ...(runner === 'playwright' ? { sourceCoverage: options.playwrightSourceCoverage ?? false } : {}) });
+  return JSON.stringify({
+    runner,
+    arid: arid ?? null,
+    callGraph: options.callGraph ?? false,
+    typecheck: options.typecheck ?? 'auto',
+    compilerConfig: options.typecheck === false ? undefined : compilerConfigKey(options.root),
+    plugins: plugins.fingerprint,
+    excluded: options.excludedMutators ?? [],
+    enabled: [...(options.enabledMutators ?? [])].sort(),
+    skipSubsumed: options.skipSubsumed ?? false,
+    skipHangs: options.skipHangs ?? false,
+    minimalRelational: options.minimalRelational ?? false,
+    ...(runner === 'playwright' ? { sourceCoverage: options.playwrightSourceCoverage ?? false } : {}),
+  });
+}
+
+/** Snapshots and resumable verdicts must agree with the effective config before type checking starts. */
+function compilerConfigKey(root: string): string | undefined {
+  const file = resolve(root, 'tsconfig.json');
+  if (!existsSync(file)) return undefined;
+  try {
+    const config = parseTsconfig(file);
+    const pathsBase = config.compilerOptions?.paths && compilerPathsBase(file, config);
+    return hash(JSON.stringify([config, pathsBase]));
+  } catch {
+    // Leave diagnostics to the checker. Without a complete configuration, a prior verdict
+    // cannot be validated. Give this run its own key for both snapshot and checkpoint reuse.
+    return randomUUID();
+  }
+}
+
+/** Resolve a probe alias to capture the directory that owns inherited paths without an explicit baseUrl. */
+function compilerPathsBase(file: string, config: ReturnType<typeof parseTsconfig>): string {
+  const compilerOptions = { ...config.compilerOptions, paths: { '*': ['./*'] } };
+  const target = createPathsMatcher({ path: file, config: { ...config, compilerOptions } })?.('mutator-path-probe')[0];
+  if (target === undefined) throw new Error(`cannot resolve paths in ${file}`);
+  return relative(dirname(file), dirname(target));
 }
 
 /** Node version, mutation settings, and the content of the environment files (relative to root). */
@@ -57,11 +96,12 @@ export class SnapshotError extends Error {}
  * recorded them.
  */
 export async function loadWarmSnapshot(options: RunOptions): Promise<{ snapshot: CliSnapshot; files: string[] } | undefined> {
-  const root = resolve(options.root);
-  const candidates = snapshotFiles(root, options);
+  const requestedRoot = resolve(options.root);
+  const candidates = snapshotFiles(requestedRoot, options);
   if (!candidates.some(path => existsSync(path))) return undefined;
+  const root = realpathSync.native(requestedRoot);
   const setup = await resolveSetup(root, options, () => {});
-  const settings = mutationSettings(options, setup);
+  const settings = mutationSettings({ ...options, root }, setup);
   const snapshotPath = candidates.find((path) => {
     const cached = readSnapshot(path, root) as CliSnapshot | undefined;
     return cached?.toolVersion === SNAPSHOT_VERSION && cached.envFiles && cached.envHash === environmentHash(root, settings, cached.envFiles);
@@ -72,7 +112,7 @@ export async function loadWarmSnapshot(options: RunOptions): Promise<{ snapshot:
   if (snapshot.toolVersion !== SNAPSHOT_VERSION || !snapshot.envFiles || snapshot.index === undefined) {
     throw new SnapshotError(`${rel} was written by another mutator version: run \`mutator\` once first`);
   }
-  if (snapshot.envHash !== environmentHash(root, mutationSettings(options, setup), snapshot.envFiles)) {
+  if (snapshot.envHash !== environmentHash(root, settings, snapshot.envFiles)) {
     throw new SnapshotError(`${rel} is from another environment (lockfile, tsconfig, runner config, node version or mutation options changed): run \`mutator\` once first`);
   }
   return { snapshot, files: setup.files };

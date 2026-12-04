@@ -1,5 +1,16 @@
 # Changelog
 
+
+## 0.5.6 - 2026-12-04
+
+### Fixed
+
+- **vitest:** Judge a mutant run only by the test modules it started by @schutzelaars
+- **typecheck:** Check TypeScript 7 with Bun's checker when mutator runs on Bun by @noughts
+- Refresh stale mutation verdicts and clear Vitest close timers
+- **cli:** Include inherited TypeScript alias origins in cache keys
+- **cli:** Resolve cache settings from the canonical project root
+
 ## 0.5.5 - 2026-11-24
 
 All eight npm packages share version **0.5.5**. The published code is the same as 0.5.4.

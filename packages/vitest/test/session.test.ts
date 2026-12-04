@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -230,10 +231,10 @@ describe('test files that fail to load under a mutant', () => {
 });
 
 describe('a file a cancelled run never started', () => {
-  test('keeps no result from an earlier mutant', async () => {
+  test.each(['vitest.config.ts', 'vitest.no-queue.config.ts'])('keeps no result from an earlier mutant with %s', async (config) => {
     const cancelRoot = fileURLToPath(new URL('./fixtures/cancel', import.meta.url));
     // One worker and files in name order: a.test.ts fails first, and the cancel stops b.test.ts before it starts.
-    const session = await createSession({ root: cancelRoot, include: (file) => file.includes('/cancel/src/'), maxWorkers: 1 });
+    const session = await createSession({ root: cancelRoot, configFile: join(cancelRoot, config), include: (file) => file.includes('/cancel/src/'), maxWorkers: 1 });
     try {
       expect((await session.dryRun()).failed).toEqual([]);
       const find = (original: string, replacement: string) => session.mutants().find((m) => m.original === original && m.replacement === replacement)!;
@@ -249,6 +250,21 @@ describe('a file a cancelled run never started', () => {
 });
 
 describe('process hygiene', () => {
+  test('closing a healthy session lets the Node process exit promptly', { timeout: 20_000 }, () => {
+    const entry = new URL('../src/session.ts', import.meta.url).href;
+    const child = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+      import { createSession } from ${JSON.stringify(entry)};
+      const session = await createSession({ root: process.cwd(), include: (file) => file.includes('/src/'), maxWorkers: 1 });
+      const dry = await session.dryRun();
+      if (dry.failed.length || !dry.tests.length) throw new Error(JSON.stringify({ failed: dry.failed, messages: [...dry.failures ?? []] }));
+      await session.close();
+      const closed = performance.now();
+      process.once('beforeExit', () => console.log(performance.now() - closed));
+    `], { cwd: root, encoding: 'utf8', timeout: 15_000 });
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(child.stdout)).toBeLessThan(1_000);
+  });
+
   test('a timed-out (infinite loop) run leaves no process behind after close', { timeout: 60_000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'mutator-worker-pid-'));
     const pidFile = join(dir, 'worker.pid');

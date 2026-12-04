@@ -90,7 +90,9 @@ class FailureWatch {
 
   onTestCaseResult(test: TestCase): void {
     this.onProgress?.();
-    if (!this.onFailure || test.result().state !== 'failed') return;
+    if (!this.onFailure) return;
+    this.started.add(test.module.id);
+    if (test.result().state !== 'failed') return;
     this.failed.push(test);
     const notify = this.onFailure;
     if (this.failed.length === 1) notify();
@@ -175,6 +177,7 @@ export async function createSession(options: SessionOptions): Promise<Session> {
       const specs = [...byModule.values()].map(({ project, moduleId, taskIds }) =>
         project.createSpecification(moduleId, isStatic ? undefined : { testIds: taskIds }),
       );
+      const previousModules = new Map(specs.map((spec) => [spec.taskId, spec.testModule]));
       const started = performance.now();
       let timer: ReturnType<typeof setTimeout> | undefined;
       let stall: ReturnType<typeof setTimeout> | undefined;
@@ -204,10 +207,7 @@ export async function createSession(options: SessionOptions): Promise<Session> {
         await vitest.globTestSpecifications();
         return { status: 'Timeout', timeoutCause: 'time', killedBy: [], durationMs };
       }
-      // A pool that never reports a queued module would leave the report empty and the mutant Survived:
-      // fall back to the run's specifications, which can only add stale results, never hide an error.
-      const ran = startedModules.size > 0 ? startedModules : new Set(specs.map((spec) => spec.taskId));
-      return { ...classifyRun(report(outcome, options.root, ran, testIds, observed, idOf)), durationMs };
+      return { ...classifyRun(report(outcome, options.root, previousModules, startedModules, testIds, observed, idOf)), durationMs };
     },
 
     async close() {
@@ -290,7 +290,15 @@ async function start(options: SessionOptions, registry: MutantRegistry): Promise
 }
 
 async function closeQuietly(vitest: Vitest): Promise<void> {
-  const within = (ms: number, p: Promise<unknown> | undefined) => Promise.race([Promise.resolve(p).catch(() => {}), new Promise((resolve) => setTimeout(resolve, ms))]);
+  const within = async (ms: number, closing: Promise<unknown>) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); });
+    try {
+      await Promise.race([closing.catch(() => {}), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   // A worker stuck in a mutant's loop never answers the graceful stop request, so
   // `close()` alone leaves its thread spinning. Vitest's pool force-terminates
   // workers when a second close/cancel arrives while the first is still pending.
@@ -403,6 +411,7 @@ function collectDryRun(result: TestRunResult, root: string, multiProject = false
 function report(
   result: TestRunResult,
   root: string,
+  previousModules: ReadonlyMap<string, TestModule | undefined>,
   started: ReadonlySet<string>,
   testIds: readonly string[],
   observed: readonly TestCase[],
@@ -414,7 +423,10 @@ function report(
   const tests = observed.map((test) => ({ ...entry(test), failed: true }));
   const fileErrors: RunReport['fileErrors'][number][] = [];
   for (const module of result.testModules as readonly TestModule[]) {
-    if (!started.has(module.id)) continue;
+    if (!previousModules.has(module.id)) continue;
+    // A pool can collect a fresh module without sending the queued event. An unchanged
+    // module without activity in this run still contains the previous mutant's results.
+    if (previousModules.get(module.id) === module && !started.has(module.id)) continue;
     for (const error of module.errors()) fileErrors.push({ file: relative(root, module.moduleId), message: error.message ?? '' });
     for (const test of module.children.allTests()) tests.push(entry(test));
   }

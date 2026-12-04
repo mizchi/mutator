@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
-import { type Batch, planBatches, runBatches, splitBatch } from '../src/bun.ts';
+import { type Batch, planBatches, runBatches, runBatchesSync, splitBatch } from '../src/bun.ts';
 import type { TypecheckMutant } from '../src/types.ts';
 
 const mutant = (key: string, file = '/p/a.ts'): TypecheckMutant => ({ key, file, range: { start: 0, end: 1 }, replacement: 'x' });
@@ -43,7 +43,11 @@ describe('splitBatch', () => {
   });
 });
 
-describe('runBatches', () => {
+// runBatchesSync runs runBatches in a child process: the same verdicts, logs and failures.
+describe.each<[string, typeof runBatches]>([
+  ['runBatches', runBatches],
+  ['runBatchesSync', async (...args) => runBatchesSync(...args)],
+])('%s', (_name, runBatches) => {
   const worker = [process.execPath, fileURLToPath(new URL('./fixtures/fake-bun-worker.mjs', import.meta.url))];
   const cwd = process.cwd();
   const run = (batches: readonly Batch[], logs: string[] = [], workers = 2) =>

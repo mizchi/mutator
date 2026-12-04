@@ -24,7 +24,7 @@ if (!checker) {
       // Equivalence first: it reads the original program, before any mutant is swapped in.
       // `check` restores every file it swaps, so each batch starts from the original program.
       const proven = checker.equivalent(batch);
-      const failed = await checker.check(batch);
+      const failed = await checker.checkAsync(batch);
       for (const [key, value] of failed) errors.set(key, value);
       for (const [key, value] of proven) equivalent.set(key, value);
       if (batchSize !== undefined) await send({ batch: { keys: batch.map((m) => m.key), errors: failed, equivalent: proven } });

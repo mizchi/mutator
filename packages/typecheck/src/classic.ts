@@ -52,7 +52,7 @@ export function createClassicChecker(ts: typeof TS, { tsconfig }: CheckerOptions
   return {
     version: ts.version,
     get inputs() { return { files: [...files], directories: [...directories], directoryChecks: [...directoryChecks], searches }; },
-    async check(mutants) {
+    check(mutants) {
       return checkEach(
         mutants,
         (file) => readFileSync(file, 'utf8'),
@@ -64,6 +64,9 @@ export function createClassicChecker(ts: typeof TS, { tsconfig }: CheckerOptions
           return [...service.getSyntacticDiagnostics(file), ...service.getSemanticDiagnostics(file)].map(message);
         },
       );
+    },
+    async checkAsync(mutants) {
+      return this.check(mutants);
     },
     equivalent(mutants) {
       const program = service.getProgram()!;

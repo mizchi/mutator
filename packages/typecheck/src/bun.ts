@@ -15,6 +15,7 @@ import type { CheckerOptions, TypeChecker, TypecheckInputs, TypecheckMutant } fr
 const script = (name: string) => fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? `./${name}.ts` : `./${name}.js`, import.meta.url));
 const CHECK_SCRIPT = script('bun-check');
 const INPUTS_SCRIPT = script('bun-inputs');
+const RUN_SCRIPT = script('bun-run');
 /** This process runs on Bun. */
 export const ON_BUN = process.versions.bun !== undefined;
 const BUN = ON_BUN ? process.execPath : 'bun';
@@ -181,6 +182,27 @@ export const runBatches = async (command: readonly string[], cwd: string, batche
   return errors;
 };
 
+/** What bun-run.ts reads: the arguments of `runBatches`, without `log`. */
+export type RunRequest = Readonly<{ command: readonly string[]; cwd: string; batches: readonly Batch[]; options: Omit<RunOptions, 'log'> }>;
+/** What bun-run.ts answers: the errors `runBatches` returned, or the message of its failure, and what it logged. */
+export type RunReply = Readonly<{ errors?: [string, string][]; failure?: string; logs: string[] }>;
+
+/**
+ * `runBatches` for a caller that cannot await it: a child process (bun-run.ts) runs it while this
+ * thread waits, so `log` gets its messages once it is done. A caller killed meanwhile leaves that
+ * process to finish the check (side effect: processes).
+ */
+export const runBatchesSync = (command: readonly string[], cwd: string, batches: readonly Batch[], { log, ...options }: RunOptions): Map<string, string> => {
+  const input = JSON.stringify({ command, cwd, batches, options } satisfies RunRequest);
+  // On the runtime of this process: runBatches runs on Node.js and on Bun.
+  const { status, stdout, stderr, error } = spawnSync(process.execPath, [RUN_SCRIPT], { encoding: 'utf8', maxBuffer: 1 << 28, input });
+  if (status !== 0) throw new Error(`${basename(RUN_SCRIPT)} failed: ${error?.message ?? stderr}`);
+  const { errors, failure, logs } = JSON.parse(stdout) as RunReply;
+  for (const message of logs) log(message);
+  if (failure !== undefined) throw new Error(failure);
+  return new Map(errors);
+};
+
 /** Runs `bun` in `root` (side effect: a child process). */
 const bun = (root: string, args: readonly string[]) => spawnSync(BUN, args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 });
 
@@ -226,23 +248,25 @@ const cycleTest = (root: string, tsconfig: string): ((file: string) => boolean) 
 
 export const createBunChecker = ({ root, tsconfig, log = () => {} }: CheckerOptions, version: string): TypeChecker => {
   const inCycle = cycleTest(root, tsconfig);
+  /** The builds for `mutants` and how to run them: the arguments of runBatches and runBatchesSync (side effect: stats their files, logs the plan). */
+  const plan = (mutants: readonly TypecheckMutant[]): Parameters<typeof runBatches> => {
+    const sizes = new Map<string, number>();
+    const size = (file: string) => {
+      if (!sizes.has(file)) sizes.set(file, statSync(file).size);
+      return sizes.get(file)!;
+    };
+    const batches = planBatches(mutants, inCycle, size);
+    const workers = Math.min(workerCount(), batches.length);
+    log(`typecheck: ${mutants.length} mutants in ${batches.length} Bun builds, on ${workers} worker${workers === 1 ? '' : 's'}`);
+    return [[BUN, CHECK_SCRIPT, tsconfig], root, batches, { workers, timeoutMs: BUILD_TIMEOUT_MS, log }];
+  };
   return {
     version: `${version} via bun check`,
     get inputs() {
       return programInputs(root, runScript<{ files: string[]; directories: string[] }>(root, [INPUTS_SCRIPT, tsconfig, root]));
     },
-    check: async (mutants) => {
-      if (mutants.length === 0) return new Map();
-      const sizes = new Map<string, number>();
-      const size = (file: string) => {
-        if (!sizes.has(file)) sizes.set(file, statSync(file).size);
-        return sizes.get(file)!;
-      };
-      const batches = planBatches(mutants, inCycle, size);
-      const workers = Math.min(workerCount(), batches.length);
-      log(`typecheck: ${mutants.length} mutants in ${batches.length} Bun builds, on ${workers} worker${workers === 1 ? '' : 's'}`);
-      return runBatches([BUN, CHECK_SCRIPT, tsconfig], root, batches, { workers, timeoutMs: BUILD_TIMEOUT_MS, log });
-    },
+    check: (mutants) => (mutants.length === 0 ? new Map() : runBatchesSync(...plan(mutants))),
+    checkAsync: async (mutants) => (mutants.length === 0 ? new Map() : runBatches(...plan(mutants))),
     // Equivalence needs the checker's types, which Bun does not expose.
     equivalent: () => new Map(),
     close() {},
@@ -259,6 +283,7 @@ export const withBunErrors = (project: TypeChecker, bun: TypeChecker): TypeCheck
     return project.inputs;
   },
   check: (mutants) => bun.check(mutants),
+  checkAsync: (mutants) => bun.checkAsync(mutants),
   equivalent: (mutants) => project.equivalent(mutants),
   close: () => {
     project.close();

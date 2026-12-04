@@ -105,7 +105,7 @@ export async function typecheckJobs(root: string, setting: boolean | 'auto', mut
       // Equivalence first: it reads the original program, before any mutant is swapped in.
       // `check` restores every file it swaps, so each batch starts from the original program.
       const proven = checker.equivalent(batch) as TypecheckResult['equivalent'];
-      for (const [key, value] of await checker.check(batch)) errors.set(key, value);
+      for (const [key, value] of await checker.checkAsync(batch)) errors.set(key, value);
       for (const [key, value] of proven) equivalent.set(key, value);
       checked += batch.length;
     }

@@ -18,7 +18,12 @@ export interface TypeChecker {
    * present in the original source are ignored): key -> first new error.
    * Bun's checker leaves out a mutant whose check does not finish in time.
    */
-  check(mutants: readonly TypecheckMutant[]): Promise<Map<string, string>>;
+  check(mutants: readonly TypecheckMutant[]): Map<string, string>;
+  /**
+   * The verdicts of `check`. Bun's checker does not block this thread meanwhile, and logs its
+   * progress as it comes rather than once it is done; the other checkers block as in `check`.
+   */
+  checkAsync(mutants: readonly TypecheckMutant[]): Promise<Map<string, string>>;
   /**
    * Mutants proven equivalent from the types of the original source: key -> reason
    * (`equivalent: ...`). Only `a?.b` -> `a.b` where `a` is never nullish; nothing

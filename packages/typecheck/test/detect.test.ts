@@ -60,7 +60,7 @@ describe('createTypeChecker', () => {
     try {
       expect(checker!.version).toMatch(version);
       const { bad, fine } = mutantsIn(root);
-      expect([...(await checker!.check([bad, fine])).keys()]).toEqual(['bad']);
+      expect([...checker!.check([bad, fine]).keys()]).toEqual(['bad']);
     } finally {
       checker!.close();
     }
@@ -75,7 +75,7 @@ describe('createTypeChecker', () => {
     expect(checker?.version).toMatch(/^7\.\d+\.\d+ via bun check$/);
     try {
       const { bad, fine } = mutantsIn(root);
-      expect([...(await checker!.check([bad, fine])).keys()]).toEqual(['bad']);
+      expect([...checker!.check([bad, fine]).keys()]).toEqual(['bad']);
     } finally {
       checker!.close();
     }
@@ -90,7 +90,7 @@ describe('createTypeChecker', () => {
     try {
       expect(checker!.version).toMatch(version);
       const { bad, fine, eq } = mutantsIn(root);
-      expect([...(await checker!.check([bad, fine])).keys()]).toEqual(['bad']);
+      expect([...checker!.check([bad, fine]).keys()]).toEqual(['bad']);
       // Bun proves no equivalences: they still come from the project's TypeScript.
       expect(checker!.equivalent([eq])).toEqual(new Map([['eq', 'equivalent: box is never nullish']]));
     } finally {
@@ -104,7 +104,7 @@ describe('createTypeChecker', () => {
       const mutants = ${JSON.stringify(mutants)};
       try {
         const checker = await createTypeChecker({ root: ${JSON.stringify(root)} });
-        console.log(JSON.stringify({ version: checker.version, errors: [...(await checker.check(mutants)).keys()], equivalent: [...checker.equivalent(mutants).keys()] }));
+        console.log(JSON.stringify({ version: checker.version, errors: [...checker.check(mutants).keys()], asyncErrors: [...(await checker.checkAsync(mutants)).keys()], equivalent: [...checker.equivalent(mutants).keys()] }));
         checker.close();
       } catch (error) {
         console.log(JSON.stringify({ error: error.message }));
@@ -118,7 +118,7 @@ describe('createTypeChecker', () => {
   test.skipIf(!hasBun)('on Bun, Bun\'s checker alone checks TypeScript 7, whose native API needs Node.js', () => {
     const root = projectWith('typescript7');
     const { bad, fine, eq } = mutantsIn(root);
-    expect(runOnBun(root, [bad, fine, eq])).toEqual({ version: expect.stringMatching(/^7\.\d+\.\d+ via bun check$/), errors: ['bad'], equivalent: [] });
+    expect(runOnBun(root, [bad, fine, eq])).toEqual({ version: expect.stringMatching(/^7\.\d+\.\d+ via bun check$/), errors: ['bad'], asyncErrors: ['bad'], equivalent: [] });
   });
 
   test.skipIf(!hasBun)('on Bun, a TypeScript major other than its checker\'s is an error naming Node.js', () => {

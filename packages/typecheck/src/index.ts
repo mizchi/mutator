@@ -64,6 +64,7 @@ export async function createTypeChecker(options: TypeCheckerOptions): Promise<Ty
     version: checker.version,
     get inputs() { const inputs = checker.inputs; return { ...inputs, files: [...inputs.files, manifest] }; },
     check: (mutants) => checker.check(mutants),
+    checkAsync: (mutants) => checker.checkAsync(mutants),
     equivalent: (mutants) => checker.equivalent(mutants),
     close: () => checker.close(),
   };
@@ -80,7 +81,7 @@ export interface TypecheckBatch {
 }
 
 /**
- * `createTypeChecker(options).check(mutants)` (and `.equivalent(mutants)`) in a child process, leaving this thread free
+ * `createTypeChecker(options).checkAsync(mutants)` (and `.equivalent(mutants)`) in a child process, leaving this thread free
  * (e.g. to drive a test run meanwhile). Undefined when there is nothing to check with.
  * With `batchSize`, mutants are checked in batches of that size, in order, and `onBatch` gets each batch's verdicts
  * as soon as they are known.

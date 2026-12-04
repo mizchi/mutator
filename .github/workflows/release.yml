@@ -31,6 +31,15 @@ jobs:
             v=$(node -p "require('./$p').version")
             if [ "v$v" != "$GITHUB_REF_NAME" ]; then echo "$p is $v, tag is $GITHUB_REF_NAME"; exit 1; fi
           done
+      - name: Prepare release notes
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          summary=".github/releases/$GITHUB_REF_NAME.md"
+          changes="$RUNNER_TEMP/mutator-changes.md"
+          test -s "$summary"
+          awk -v version="$version" '$1 == "##" { if (section) exit; section = ($2 == version) } section' CHANGELOG.md > "$changes"
+          test -s "$changes"
+          { cat "$summary"; printf '\n'; cat "$changes"; } > "$RUNNER_TEMP/mutator-release.md"
       # pnpm pack rewrites workspace:* to the published versions; npm publishes the
       # tarballs, authenticating through OIDC (trusted publishing, npm >= 11.5.1),
       # which also attaches provenance.
@@ -49,10 +58,7 @@ jobs:
             if npm view "$name@$version" version >/dev/null 2>&1; then echo "$name@$version is published, skipping"; continue; fi
             npm publish "$RUNNER_TEMP/pack/$(echo "${name#@}" | tr / -)-$version.tgz" --access public
           done
-      - name: GitHub release from the changelog
-        run: |
-          version=${GITHUB_REF_NAME#v}
-          awk -v h="## $version" '$0 ~ "^"h { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > notes.md
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md
+      - name: Create GitHub release
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/mutator-release.md"
         env:
           GH_TOKEN: ${{ github.token }}

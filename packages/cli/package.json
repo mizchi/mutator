@@ -1,6 +1,6 @@
 {
   "name": "@mizchi/mutator",
-  "version": "0.5.5",
+  "version": "0.5.7",
   "type": "module",
   "description": "Diff-driven mutation testing for Vitest, Jest and Bun",
   "keywords": [
@@ -43,6 +43,7 @@
     "@mizchi/mutator-typecheck": "workspace:*",
     "@mizchi/mutator-vitest": "workspace:*",
     "chokidar": "6.0.0",
+    "get-tsconfig": "4.14.3",
     "@mizchi/test-impact": "workspace:*"
   },
   "scripts": {

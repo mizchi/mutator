@@ -45,6 +45,20 @@ describe('runMutation with Jest (ESM)', { timeout: 120_000 }, () => {
     expect(byStatus(second)).toEqual(statuses);
   });
 
+  test('a forced dry run refreshes verdicts after a Jest helper changes', async () => {
+    writeFileSync(join(root, 'src/positive.js'), 'export const positive = (n) => n > 0;');
+    writeFileSync(join(root, '__tests__/positive.test.js'), "import { positive } from '../src/positive.js';\nimport { check } from '../helper.js';\ntest('positive', () => check(positive));");
+    const helper = join(root, 'helper.js');
+    writeFileSync(helper, 'export function check(positive) { expect(positive(5)).toBe(true); }');
+    const options = { root, runner: 'jest', concurrency: 1, include: ['src/positive.js'], typecheck: false } as const;
+    const boundary = (report: Awaited<ReturnType<typeof runMutation>>) => report.entries.find((e) => e.mutant.original === 'n > 0' && e.mutant.replacement === 'n >= 0');
+    expect(boundary(await runMutation(options))).toMatchObject({ status: 'Survived', source: 'run' });
+
+    writeFileSync(helper, 'export function check(positive) { expect(positive(5)).toBe(true); expect(positive(0)).toBe(false); }');
+    expect(boundary(await runMutation({ ...options, fullDryRun: true }))).toMatchObject({ status: 'Killed', source: 'run' });
+    expect(boundary(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'reuse' });
+  });
+
   test('with --since, a changed test file Jest does not collect is reported', async () => {
     writeFileSync(join(root, 'jest.config.js'), "export default { testEnvironment: 'node', transform: {}, testMatch: ['**/__tests__/**/*.test.js'] };\n");
     git(root, 'commit', '-qam', 'only __tests__');

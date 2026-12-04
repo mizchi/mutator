@@ -107,7 +107,7 @@ export interface RunOptions {
   only?: ReadonlySet<string>;
   /** Arid node suppression (logging-only code); `false` disables it. */
   arid?: InstrumentOptions['arid'];
-  /** Collect coverage from every test file even when the snapshot could be reused. */
+  /** Collect coverage from every test file. Also refresh verdicts on Jest, which cannot track test helpers. */
   fullDryRun?: boolean;
   /** Parallel runner sessions running mutants (default: half the CPUs). */
   concurrency?: number;
@@ -269,7 +269,7 @@ export async function runMutation(options: RunOptions): Promise<Report> {
     const { mutants, sources, graphSources, sourceHashes } = collectSources(root, files, instrumentOptions);
     const mutated = new Set(files.map((f) => relative(root, f)));
     const envFiles = environmentFiles(root, session.configFiles().map((f) => relative(root, f)));
-    const envHash = environmentHash(root, mutationSettings(options, { runner, arid, plugins }), envFiles);
+    const envHash = environmentHash(root, mutationSettings({ ...options, root }, { runner, arid, plugins }), envFiles);
     const paths = snapshotFiles(root, options, envHash);
     const snapshotPath = paths[0]!;
     let previous: CliSnapshot | undefined;
@@ -280,6 +280,10 @@ export async function runMutation(options: RunOptions): Promise<Report> {
     const valid = previous !== undefined && previous.toolVersion === SNAPSHOT_VERSION && previous.envHash === envHash && previous.index !== undefined;
     // The previous snapshot when it can be reused; every consumer below goes through this.
     const reusable = valid ? previous : undefined;
+    // Jest cannot tell whether an untracked helper changed the outcome of a test that
+    // still covers the same mutants. An explicit refresh must execute those mutants again.
+    const refreshVerdicts = runner === 'jest' && options.fullDryRun;
+    const previousVerdicts = refreshVerdicts ? undefined : reusable;
     if (!previous && !options.snapshotPath && (options.include !== undefined || options.exclude !== undefined)) {
       const { include: _include, exclude: _exclude, ...unscoped } = options;
       const defaults = snapshotFiles(root, unscoped, envHash);
@@ -331,7 +335,7 @@ export async function runMutation(options: RunOptions): Promise<Report> {
       staticTests: staticTestsOf(merged),
       // Infection is known only for the tests this dry run executed.
       ...(dry.infected ? { infection: { infected: dry.infected, observed: new Set(dry.tests.map((t) => t.id)) } } : {}),
-      previous: reusable,
+      previous: previousVerdicts,
       toolVersion: SNAPSHOT_VERSION,
       envHash,
       ...(options.callGraph ? { related: relatedScopes(buildCallGraph(graphSources, importResolver(files))) } : {}),
@@ -392,7 +396,7 @@ export async function runMutation(options: RunOptions): Promise<Report> {
         Object.entries(sourceHashes).sort(), Object.entries(finalTestFiles).sort(),
       ]));
       checkpoint = new Checkpoint(snapshotPath + '.resume.sqlite', inputs);
-      remaining = checkpoint.restore(jobs, tally, killMatrix);
+      if (!refreshVerdicts) remaining = checkpoint.restore(jobs, tally, killMatrix);
     }
     const resumed = jobs.length - remaining.length;
     // Mutants restored from the checkpoint go last: only their cache entry needs them.
@@ -434,7 +438,7 @@ export async function runMutation(options: RunOptions): Promise<Report> {
     // A test file not re-collected keeps the key it was planned with: its verdicts predate
     // whatever the re-collected tests wrote during this dry run.
     const savedTestFiles = Object.fromEntries(Object.entries(finalTestFiles).map(([file, key]) => [file, dryFiles.has(file) ? key : testFiles[file] ?? key]));
-    const snapshot = buildSnapshot(root, reusable, { envHash, envFiles, results, mutants, merged, testFiles: savedTestFiles, sources });
+    const snapshot = buildSnapshot(root, previousVerdicts, { envHash, envFiles, results, mutants, merged, testFiles: savedTestFiles, sources });
     const regressions = detectionRegressions(reusable?.results ?? [], report, reusable?.testReview?.regressions);
     if (diffFiles || regressions.length || reusable?.testReview) {
       const current = new Map(report.map((e) => [e.mutant.key, e]));

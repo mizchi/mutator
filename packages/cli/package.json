@@ -43,6 +43,7 @@
     "@mizchi/mutator-typecheck": "workspace:*",
     "@mizchi/mutator-vitest": "workspace:*",
     "chokidar": "6.0.0",
+    "get-tsconfig": "4.14.3",
     "@mizchi/test-impact": "workspace:*"
   },
   "scripts": {

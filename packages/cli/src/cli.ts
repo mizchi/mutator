@@ -53,7 +53,7 @@ const USAGE = `usage: mutator [options]
   -j, --concurrency <n>  parallel test-runner sessions (default: half the CPUs)
   --max-workers <n>    total test workers across sessions, including the dry run
   --shard <index/count>  CI partition of mutant keys, e.g. 1/4 (one-based; independent cache/report)
-  --full-dry-run       collect coverage from every test file (ignore the cached coverage)
+  --full-dry-run       collect coverage from every test file (Jest also refreshes mutant verdicts)
   --experimental-callgraph  after edits, re-run only survivors connected to changed code
                        in the static call graph (faster, may miss value flows through tests)
   --no-arid            also run mutants in logging-only code (console.*, logger.*, *.debug, ...)

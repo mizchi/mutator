@@ -381,7 +381,7 @@ With `typecheck: 'auto'`, no `--time-budget` and no Bun checker, the check runs 
 
 `typecheck: 'auto'` (default) enables it when `tsconfig.json` and one of those checkers are present, and otherwise prints `typecheck skipped: …` with the reason; `--no-typecheck` / `typecheck: false` disables it. Only the mutated file's diagnostics are compared, so a mutant whose error appears only in other files (e.g. through an inferred return type) is still run and judged by the tests.
 
-Type verdicts, including CompileError and equivalence decisions, are cached with the source and the compiler's observed files, configurations and resolution directories. Changes to imported declarations, previously missing imports or discovered source files invalidate this cache. Unchanged reruns can reuse type verdicts without starting the checker.
+Type verdicts, including CompileError and equivalence decisions, are cached with the source and the compiler's observed files, configurations and resolution directories. Changes to imported declarations, previously missing imports or discovered source files invalidate this cache. A change to the effective tsconfig, including settings inherited through `extends`, also invalidates snapshot and checkpoint verdicts. Unchanged reruns can reuse type verdicts without starting the checker.
 
 The same pass drops mutants the types prove equivalent, on both TypeScript backends, also when Bun's checker finds the type errors (not with Bun's checker alone): `a?.b` → `a.b` (and `a?.()` → `a()`, `a?.[k]` → `a[k]`) when the type of `a` excludes `null` and `undefined`. They are reported `Ignored` with `statusReason: equivalent: a is never nullish`, are not run, stay outside the score and `--fail-on-survived`, and the summary counts them (`equivalent by types: N`). This needs both `strictNullChecks` (or `strict`) and `noUncheckedIndexedAccess`: without the latter `xs[0]` is typed `string` but is `undefined` for `[]`, and on ufo all four mutants of that kind were killed. Types can still be wrong (a cast, an `any` assigned to a typed variable, a test passing `undefined as any`, `globalThis.process` in a browser); a dropped mutant is then one a test could have killed. `??` mutants are not dropped: the `??` → `&&` mutant differs whenever the left side is truthy. Mutants that would otherwise run or be decided by weak mutation are considered, and so are `NoCoverage` ones in scope: a mutant no test reaches but that does not compile is a `CompileError`, not a gap to close.
 
@@ -406,7 +406,7 @@ The adapter resolves `vite-plus/test/node` from the project before `vitest/node`
 **How it differs from Vitest**
 
 - Every dry run and every mutant run is a separate Jest process (killed with its process group on timeout). That costs Jest's start-up per mutant (about 0.2–0.3 s on a small project) instead of re-running in a warm in-memory Vite pipeline.
-- No dependency tracking of test helpers: editing a helper a test file imports does not re-collect that file's coverage; use `--full-dry-run` after such edits.
+- Jest does not track dependencies on test helpers. After editing a helper, use `--full-dry-run` to collect all test coverage and refresh the selected mutants' verdicts.
 - Not supported: Jest `projects`, `test.concurrent` (hits are attributed to whichever test runs), retried tests, JS config files that contain functions (the config is re-serialized as JSON), `.tsx` without a project transformer, Jest's own coverage while mutating.
 
 ## Bun (experimental)

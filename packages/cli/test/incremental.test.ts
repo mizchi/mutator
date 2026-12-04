@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, test } from 'vitest';
 import { formatSummary } from '../src/report.ts';
+import { loadWarmSnapshot } from '../src/reuse.ts';
 import { BaselineError, type Report, runMutation } from '../src/run.ts';
 import { readSnapshot } from '../src/snapshot.ts';
 import { fixtureGit } from './fixture-git.ts';
@@ -348,6 +349,26 @@ describe('worker crashes', () => {
 });
 
 describe('type checking', { timeout: 120_000 }, () => {
+  test('changing an inherited tsconfig rechecks cached kills', async () => {
+    const root = project({
+      'tsconfig.json': JSON.stringify({ extends: './tsconfig.base.json', compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'nodenext' }, include: ['src'] }),
+      'tsconfig.base.json': '{ "extends": ["./strictness.json"] }',
+      'strictness.json': '{ "compilerOptions": { "noUnusedParameters": false } }',
+      'src/a.ts': 'export function inc(n: number): number { return n + 1; }',
+      'test/a.test.ts': "import { expect, test } from 'vitest';\nimport { inc } from '../src/a.ts';\ntest('inc', () => { expect(inc(2)).toBe(3); });\n",
+    });
+    const replacedBody = (report: Report) => report.entries.find((e) => e.mutant.original === '{ return n + 1; }' && e.mutant.replacement === '{ return 0; }');
+    const options = { root, concurrency: 1 };
+    expect(replacedBody(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'run' });
+    expect(replacedBody(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'reuse' });
+    expect((await loadWarmSnapshot(options))?.snapshot).toBeDefined();
+
+    write(root, 'strictness.json', '{ "compilerOptions": { "noUnusedParameters": true } }');
+    await expect(loadWarmSnapshot(options)).rejects.toThrow('another environment');
+    const report = await expectSameAsCold(root);
+    expect(replacedBody(report)).toMatchObject({ status: 'CompileError' });
+  });
+
   test('type cache is invalidated by imported declarations without changing the function', async () => {
     const root = project({
       'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noUncheckedIndexedAccess: true, noEmit: true, target: 'es2022', module: 'nodenext', moduleResolution: 'nodenext' }, include: ['src'] }),

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HIT_LIMIT_MESSAGE, type Session, classifyRun } from '@mizchi/mutator-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { createBunSession, fitsCommandLine, pathFilter, withFailures } from '../src/session.ts';
+import { createBunSession, fitsCommandLine, idName, pathFilter, sourceOrder, withFailures } from '../src/session.ts';
 
 // Only a missing Bun skips; one that fails to start fails the tests.
 const hasBun = (spawnSync('bun', ['--version']).error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT';
@@ -26,6 +26,43 @@ test('a command line fits within the platform limit', () => {
   expect(fitsCommandLine(['bun', long, long], 'win32')).toBe(false);
   // There, quotes and backslashes are escaped.
   expect(fitsCommandLine(['bun', '"'.repeat(17_000)], 'win32')).toBe(false);
+});
+
+test('a test id holds an Error in the name without its source excerpt, caret and stack frames', () => {
+  // As Bun names `test.each([[new Error('boom')]])('rethrows %p', ...)`.
+  const named = (line: number, path: string) =>
+    `rethrows ${line - 1} | \n${line} | test.each([[new Error('boom')]])('rethrows %p', (e) => {\n                     ^\nerror: boom\n      at ${path}:${line}:22\n`;
+  // Lines inserted above the test, or another checkout, leave the id as it was.
+  expect(idName(named(4, '/p/a.test.ts'))).toBe('rethrows error: boom');
+  expect(idName(named(100, '/q/a.test.ts'))).toBe('rethrows error: boom');
+  // Padded line numbers; the error's properties and its cause; a caret and `at` in a message.
+  const cause = ' 9 | a\n10 | b\n     ^\nerror: outer\n status: 500\n      at f (/p/a.test.ts:10:5)\n\n10 | b\n     ^\nTypeError: no ^ at 2\n      at /p/a.test.ts:10:10\n';
+  expect(idName(`fails ${cause}`)).toBe('fails error: outer status: 500 TypeError: no ^ at 2');
+  // Text like an excerpt line or a stack frame is kept outside one.
+  expect(idName('rethrows\nerror: expected 1 | 2\n')).toBe('rethrows error: expected 1 | 2');
+  expect(idName('meeting at 9:00:00\n  at noon\n  at 12:00:00 sharp')).toBe('meeting at 9:00:00 at noon at 12:00:00 sharp');
+  // Other names over several lines are joined on one line, with carets of their own; a name on
+  // one line is kept.
+  expect(idName('big {\n  1 | 2\n  ^ a ^\n}')).toBe('big { 1 | 2 ^ a ^ }');
+  expect(idName('  keeps  its spaces | 1 | ')).toBe('  keeps  its spaces | 1 | ');
+});
+
+test('tests that share an id name are numbered by where their Errors were made, not by report order', () => {
+  // As Bun names the rows of `test.each([[new Error('x')], [new Error('x')]])('row %p', ...)` on `line`.
+  const named = (line: number, column: number) => `row ${line} | code\n${' '.repeat(column)}^\nerror: x\n      at /p/a.test.ts:${line}:${column}\n`;
+  const sorted = (names: string[]) => names.toSorted(sourceOrder);
+  // Two Errors on one line: by column, whichever test the report lists first.
+  expect(sorted([named(6, 52), named(6, 28)])).toEqual([named(6, 28), named(6, 52)]);
+  expect(sorted([named(6, 28), named(6, 52)])).toEqual([named(6, 28), named(6, 52)]);
+  // On other lines: by line number, also where the names as text sort the other way.
+  expect(sorted([named(10, 5), named(9, 5)])).toEqual([named(9, 5), named(10, 5)]);
+  expect(sorted([named(100, 5), named(99, 5)])).toEqual([named(99, 5), named(100, 5)]);
+  // An Error with a cause: by the first frame that differs.
+  const caused = (column: number) => `${named(6, 28)}${named(7, column)}`;
+  expect(sorted([caused(40), caused(9)])).toEqual([caused(9), caused(40)]);
+  // Names without frames: as text. Equal names are not reordered.
+  expect(sorted(['a\n b', 'a\n  b'])).toEqual(['a\n  b', 'a\n b']);
+  expect(sourceOrder(named(6, 28), named(6, 28))).toBe(0);
 });
 
 test('a selected failure of the first run counts next to a different one in the rerun', () => {
@@ -252,6 +289,37 @@ describe.skipIf(!hasBun)('bun session', { timeout: 60_000 }, () => {
     } finally {
       if (process.env.MUTATOR_TEST_ONCE) rmSync(dirname(process.env.MUTATOR_TEST_ONCE), { recursive: true, force: true });
       delete process.env.MUTATOR_TEST_ONCE;
+      await session.close();
+    }
+  });
+
+  test('a test named with an Error has an id on one line, without line numbers or paths', async () => {
+    const root = fixture('excerpt');
+    const session = await createBunSession({ root, targets: [join(root, 'src/rethrow.ts')] });
+    try {
+      const dry = await session.dryRun();
+      expect(dry.failed).toEqual([]);
+      // Repeated names are numbered.
+      const [C, T] = ['test/concurrent.test.ts', 'test/rethrow.test.ts'];
+      const [boom2, bad, boom4, repeats2] = [`${T}#rethrows error: boom#2`, `${T}#rethrows TypeError: bad`, `${T}#rethrows error: boom#4`, `${T}#repeats#2`];
+      expect(dry.tests.map((t) => t.id)).toEqual([`${C}#ends error: late`, `${C}#ends error: late#2`, `${T}#rethrows error: boom`, boom2, bad, `${T}#rethrows error: boom#3`, boom4, `${T}#repeats`, repeats2]);
+      const mutant = session.mutants().find((m) => m.original.includes('throw error') && m.replacement === '{}')!;
+      expect(await session.runMutant(mutant.key, [boom2, bad, boom4, repeats2], { timeoutMs: 10_000, earlyExit: false })).toMatchObject({ status: 'Killed', killedBy: [boom2, bad, boom4] });
+      // Concurrent tests keep their ids in a fresh dry run where they end in the other order.
+      process.env.MUTATOR_TEST_SWAP = 'pass';
+      const swappedDry = await session.dryRun();
+      expect(swappedDry.tests.map((t) => t.id).slice(0, 2)).toEqual([`${C}#ends error: late#2`, `${C}#ends error: late`]);
+      expect(Object.fromEntries(swappedDry.index)).toEqual(Object.fromEntries(dry.index));
+      // And in a mutant run's report --bail cut short: here the second one fails first, and the
+      // first one is left out.
+      process.env.MUTATOR_TEST_SWAP = 'fail';
+      const swapped = await session.runMutant('no-such-mutant', [`${C}#ends error: late#2`], { timeoutMs: 10_000, isStatic: true });
+      expect(swapped).toMatchObject({ status: 'Killed', killedBy: [`${C}#ends error: late#2`] });
+      // An index from another checkout has other paths in Bun's names: they are numbered again.
+      session.useTestIndex(new Map([...dry.index].map(([id, location]) => [id, { ...location, taskId: location.taskId.replaceAll(root, '/elsewhere') }])));
+      expect(await session.runMutant(mutant.key, [boom2], { timeoutMs: 10_000 })).toMatchObject({ status: 'Killed', killedBy: [boom2] });
+    } finally {
+      delete process.env.MUTATOR_TEST_SWAP;
       await session.close();
     }
   });

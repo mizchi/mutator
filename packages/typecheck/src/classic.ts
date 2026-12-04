@@ -65,6 +65,9 @@ export function createClassicChecker(ts: typeof TS, { tsconfig }: CheckerOptions
         },
       );
     },
+    async checkAsync(mutants) {
+      return this.check(mutants);
+    },
     equivalent(mutants) {
       const program = service.getProgram()!;
       const checker = program.getTypeChecker();

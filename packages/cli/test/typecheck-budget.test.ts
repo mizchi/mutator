@@ -28,6 +28,9 @@ describe('typecheckJobs under a deadline', () => {
         clock.now += 10 * mutants.length;
         return new Map(mutants.filter((m) => m.key === 'k1').map((m) => [m.key, 'TS2322 bad']));
       },
+      async checkAsync(mutants) {
+        return this.check(mutants);
+      },
       equivalent: () => new Map(),
       close: () => {},
     };

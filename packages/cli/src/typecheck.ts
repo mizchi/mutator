@@ -89,7 +89,7 @@ export async function typecheckJobs(root: string, setting: boolean | 'auto', mut
     return { errors, equivalent, unchecked, ...(next ? { cache: next } : {}) };
   };
   if (candidates.length === 0) return finish();
-  const checker = await (options.createChecker ?? ((r) => createTypeChecker({ root: r, preferBun: options.preferBun })))(root);
+  const checker = await (options.createChecker ?? ((r) => createTypeChecker({ root: r, preferBun: options.preferBun, log })))(root);
   if (!checker) {
     const missing = 'needs a tsconfig.json and either the typescript package or Bun 1.4+ (bun check)';
     if (setting === true) throw new Error(`typecheck: ${missing}`);
@@ -105,7 +105,7 @@ export async function typecheckJobs(root: string, setting: boolean | 'auto', mut
       // Equivalence first: it reads the original program, before any mutant is swapped in.
       // `check` restores every file it swaps, so each batch starts from the original program.
       const proven = checker.equivalent(batch) as TypecheckResult['equivalent'];
-      for (const [key, value] of checker.check(batch)) errors.set(key, value);
+      for (const [key, value] of await checker.checkAsync(batch)) errors.set(key, value);
       for (const [key, value] of proven) equivalent.set(key, value);
       checked += batch.length;
     }

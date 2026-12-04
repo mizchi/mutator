@@ -134,6 +134,22 @@ describe.each(checkers)('%s', (_name, create) => {
     }
   });
 
+  test('checkAsync gives the verdicts of check', async () => {
+    const checker = create();
+    try {
+      const mutants = [
+        replace('ok-arith', 's.length', 's.length + 1'),
+        replace('bad-return', '{\n  return s.length;\n}', '{\n  return "";\n}'),
+        replace('chain-bad', 'box?.value?.name', '1', chainFile, chainSource),
+      ];
+      const result = await checker.checkAsync(mutants);
+      expect([...result.keys()].sort()).toEqual(['bad-return', 'chain-bad']);
+      expect(result).toEqual(checker.check(mutants));
+    } finally {
+      checker.close();
+    }
+  });
+
   test('reports the TypeScript version', () => {
     const checker = create();
     try {

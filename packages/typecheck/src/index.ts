@@ -15,6 +15,8 @@ export type TypeCheckerOptions = {
   tsconfig?: string;
   /** The project runs on Bun: Bun's checker may find the type errors (see createTypeChecker). */
   preferBun?: boolean | undefined;
+  /** Progress of a long check (Bun's checker). */
+  log?: ((message: string) => void) | undefined;
 };
 
 /**
@@ -29,7 +31,7 @@ export type TypeCheckerOptions = {
  * Undefined when the project has no tsconfig, or neither of those.
  */
 export async function createTypeChecker(options: TypeCheckerOptions): Promise<TypeChecker | undefined> {
-  const { root } = options;
+  const { root, log } = options;
   const tsconfig = options.tsconfig ?? join(root, 'tsconfig.json');
   if (!existsSync(tsconfig)) return undefined;
   const require = createRequire(join(root, 'package.json'));
@@ -38,7 +40,7 @@ export async function createTypeChecker(options: TypeCheckerOptions): Promise<Ty
     manifest = require.resolve('typescript/package.json');
   } catch {
     const bunVersion = bunTypescriptVersion(root);
-    return bunVersion === undefined ? undefined : createBunChecker({ root, tsconfig }, bunVersion);
+    return bunVersion === undefined ? undefined : createBunChecker({ root, tsconfig, log }, bunVersion);
   }
   const version: string = JSON.parse(readFileSync(manifest, 'utf8')).version;
   const load = (specifier: string) => import(pathToFileURL(require.resolve(specifier)).href);
@@ -46,7 +48,7 @@ export async function createTypeChecker(options: TypeCheckerOptions): Promise<Ty
   let checker: TypeChecker;
   if (major >= 7) {
     const bunVersion = options.preferBun || ON_BUN ? bunTypescriptVersion(root) : undefined;
-    const bun = bunVersion?.startsWith(`${major}.`) ? createBunChecker({ root, tsconfig }, bunVersion) : undefined;
+    const bun = bunVersion?.startsWith(`${major}.`) ? createBunChecker({ root, tsconfig, log }, bunVersion) : undefined;
     if (ON_BUN) {
       if (!bun) throw new Error(`TypeScript ${version}'s native API runs only on Node.js, and Bun checks with TypeScript ${bunVersion ?? 'none (before Bun 1.4)'}: run mutator with Node.js`);
       checker = bun;
@@ -62,6 +64,7 @@ export async function createTypeChecker(options: TypeCheckerOptions): Promise<Ty
     version: checker.version,
     get inputs() { const inputs = checker.inputs; return { ...inputs, files: [...inputs.files, manifest] }; },
     check: (mutants) => checker.check(mutants),
+    checkAsync: (mutants) => checker.checkAsync(mutants),
     equivalent: (mutants) => checker.equivalent(mutants),
     close: () => checker.close(),
   };
@@ -78,13 +81,13 @@ export interface TypecheckBatch {
 }
 
 /**
- * `createTypeChecker(options).check(mutants)` (and `.equivalent(mutants)`) in a child process, leaving this thread free
+ * `createTypeChecker(options).checkAsync(mutants)` (and `.equivalent(mutants)`) in a child process, leaving this thread free
  * (e.g. to drive a test run meanwhile). Undefined when there is nothing to check with.
  * With `batchSize`, mutants are checked in batches of that size, in order, and `onBatch` gets each batch's verdicts
  * as soon as they are known.
  */
 export function checkInWorker(
-  options: TypeCheckerOptions & { signal?: AbortSignal; batchSize?: number },
+  options: Omit<TypeCheckerOptions, 'log'> & { signal?: AbortSignal; batchSize?: number },
   mutants: readonly TypecheckMutant[],
   { onBatch }: { onBatch?: (batch: TypecheckBatch) => void } = {},
 ): Promise<{ version: string; errors: Map<string, string>; equivalent: Map<string, string>; inputs: import('./types.ts').TypecheckInputs } | undefined> {

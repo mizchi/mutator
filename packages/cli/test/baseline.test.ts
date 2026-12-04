@@ -74,6 +74,14 @@ describe('portablePaths', () => {
     expect(portablePaths('boot failed in C:/work/app/src/boot.ts', root, '\\')).toBe('boot failed in src/boot.ts');
   });
 
+  test('a quoted path runs to its closing quote, spaces included', () => {
+    expect(portablePaths('boot failed in "C:\\work\\app\\src\\my folder\\boot.ts" at x\\y', root, '\\')).toBe('boot failed in "src/my folder/boot.ts" at x\\y');
+  });
+
+  test('leaves the root alone inside a longer path', () => {
+    expect(portablePaths('boot failed in /backup/work/app/src/boot.ts, not /work/app/src/boot.ts', '/work/app', '/')).toBe('boot failed in /backup/work/app/src/boot.ts, not src/boot.ts');
+  });
+
   test('on POSIX only drops the root', () => {
     expect(portablePaths('boot failed in /work/app/src/boot.ts and /work/application/x.ts', '/work/app', '/')).toBe('boot failed in src/boot.ts and /work/application/x.ts');
   });

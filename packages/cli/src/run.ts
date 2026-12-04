@@ -257,7 +257,8 @@ export async function runMutation(options: RunOptions): Promise<Report> {
   // Scan and instrument from that same root so include filters and mutant keys agree.
   const root = realpathSync.native(resolve(options.root));
   const log = options.log ?? (() => {});
-  const named = namedTsconfig(options);
+  // From the real root, as mutationSettings resolves it: the checker and the cache key read the same file.
+  const named = namedTsconfig({ ...options, root });
   const tsconfig = named === undefined ? undefined : resolve(root, named);
   // A missing tsconfig.json turns the type check off (`auto`): a named file that is missing is a mistake, also when it names the default.
   if (tsconfig !== undefined && !isFile(tsconfig)) throw new ConfigError(`typecheck tsconfig not found: ${tsconfig}`);
@@ -275,8 +276,7 @@ export async function runMutation(options: RunOptions): Promise<Report> {
     const testFileList = (await session.testFiles()).map((f) => relative(root, f));
     const { mutants, sources, graphSources, sourceHashes } = collectSources(root, files, instrumentOptions);
     const mutated = new Set(files.map((f) => relative(root, f)));
-    // The named tsconfig decides verdicts as tsconfig.json does: an edit to it starts cold too.
-    const envFiles = environmentFiles(root, [...session.configFiles().map((f) => relative(root, f)), ...(named !== undefined ? [named] : [])]);
+    const envFiles = environmentFiles(root, session.configFiles().map((f) => relative(root, f)));
     const envHash = environmentHash(root, mutationSettings({ ...options, root }, { runner, arid, plugins }), envFiles);
     const paths = snapshotFiles(root, options, envHash);
     const snapshotPath = paths[0]!;

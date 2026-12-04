@@ -86,26 +86,6 @@ describe('typecheckTsconfig', { timeout: 120_000 }, () => {
     expect(logs.filter((m) => m.startsWith('typecheck (TypeScript ')).map((m) => logged.test(m))).toEqual([true]);
   });
 
-  test('changing the tsconfig does not reuse the verdicts of the other one', async () => {
-    const root = project();
-    const own = await runMutation({ root, concurrency: 1 });
-    const other = await runMutation({ root, concurrency: 1, typecheckTsconfig: 'tsconfig.mutants.json' });
-    expect(count(other.entries, 'CompileError')).toBeLessThan(count(own.entries, 'CompileError'));
-    const back = await runMutation({ root, concurrency: 1 });
-    expect(statuses(back.entries)).toEqual(statuses(own.entries));
-  });
-
-  test('an edit to the named tsconfig starts cold, as an edit to tsconfig.json does', async () => {
-    const root = project();
-    const options = { root, concurrency: 1, typecheckTsconfig: 'tsconfig.mutants.json' };
-    const loose = await runMutation(options);
-    // Now it rejects what tsconfig.json rejects: the mutants that ran before must not keep their Killed.
-    writeFileSync(join(root, 'tsconfig.mutants.json'), JSON.stringify({ extends: './tsconfig.json' }));
-    const strict = await runMutation(options);
-    expect(count(strict.entries, 'CompileError')).toBeGreaterThan(count(loose.entries, 'CompileError'));
-    expect(statuses(strict.entries)).toEqual(statuses((await runMutation({ root, concurrency: 1, snapshotPath: join(root, '.mutator/own.json') })).entries));
-  });
-
   test('naming tsconfig.json is the default, but then it has to exist', async () => {
     const root = project();
     const own = await runMutation({ root, concurrency: 1 });

@@ -43,7 +43,7 @@ export function environmentFiles(root: string, extra: readonly string[] = []): s
 /** Settings that can change mutation placement, coverage or verdicts. */
 export function mutationSettings(options: RunOptions, setup: { runner: Runner; arid: InstrumentOptions['arid']; plugins: { fingerprint: unknown } }): string {
   const { runner, arid, plugins } = setup;
-  // Naming the default is the default: an absent option and `tsconfig.json` give the same environment.
+  // Naming the default is the default: an absent option and `tsconfig.json` give the same settings.
   const typecheckTsconfig = namedTsconfig(options);
   return JSON.stringify({
     runner,
@@ -51,7 +51,8 @@ export function mutationSettings(options: RunOptions, setup: { runner: Runner; a
     callGraph: options.callGraph ?? false,
     typecheck: options.typecheck ?? 'auto',
     compilerConfig: options.typecheck === false ? undefined : compilerConfigKey(options.root),
-    ...(typecheckTsconfig !== undefined && typecheckTsconfig !== 'tsconfig.json' ? { typecheckTsconfig } : {}),
+    // Test runners still read tsconfig.json: the named tsconfig's key comes on top of its key.
+    ...(typecheckTsconfig !== undefined && typecheckTsconfig !== 'tsconfig.json' ? { typecheckTsconfig, typecheckConfig: compilerConfigKey(options.root, typecheckTsconfig) } : {}),
     plugins: plugins.fingerprint,
     excluded: options.excludedMutators ?? [],
     enabled: [...(options.enabledMutators ?? [])].sort(),
@@ -63,8 +64,8 @@ export function mutationSettings(options: RunOptions, setup: { runner: Runner; a
 }
 
 /** Snapshots and resumable verdicts must agree with the effective config before type checking starts. */
-function compilerConfigKey(root: string): string | undefined {
-  const file = resolve(root, 'tsconfig.json');
+function compilerConfigKey(root: string, tsconfig = 'tsconfig.json'): string | undefined {
+  const file = resolve(root, tsconfig);
   if (!existsSync(file)) return undefined;
   try {
     const config = parseTsconfig(file);

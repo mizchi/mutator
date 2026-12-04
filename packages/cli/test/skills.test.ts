@@ -121,7 +121,11 @@ test('the plugins reference lists every built-in mutator and the default logging
 test('documented imports resolve from @mizchi/mutator, which re-exports the plugin helpers', async () => {
   // pnpm does not let a project import a transitive dependency, so a user who installed only
   // @mizchi/mutator cannot import @mizchi/mutator-core.
-  const docs = [...skills.flatMap((s) => s.files), { path: 'README.md', text: readFileSync(join(packages, '../README.md'), 'utf8') }];
+  const guides = ['README.md', 'docs/configuration.md', 'docs/runners.md'].map((path) => ({
+    path,
+    text: readFileSync(join(packages, '..', path), 'utf8'),
+  }));
+  const docs = [...skills.flatMap((s) => s.files), ...guides];
   for (const { path, text } of docs) expect(text, path).not.toMatch(/from ['"]@mizchi\/mutator-core['"]/);
   const entry: Record<string, unknown> = await import('../src/index.ts');
   const imported = docs.flatMap(({ text }) =>

@@ -4,7 +4,7 @@
 
 ### Added
 
-- **action:** Set the runner, source globs, time budget, and quality gates with GitHub Actions inputs.
+- **action:** Expose mutation settings as workflow inputs
 
 ## 0.5.6 - 2026-12-04
 

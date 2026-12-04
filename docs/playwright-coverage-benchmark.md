@@ -72,4 +72,4 @@ export default defineConfig({
 });
 ```
 
-Use Chromium-only projects in `playwright.config.ts`. The ordinary Playwright adapter setup (Vite plugin, fixture and `webServer`) is still required; see the [README](../README.md#playwright-experimental).
+Use Chromium-only projects in `playwright.config.ts`. The ordinary Playwright adapter setup (Vite plugin, fixture and `webServer`) is still required; see the [Playwright setup guide](runners.md#playwright-experimental).

@@ -1,5 +1,5 @@
-name: mutator
-description: Diff-driven mutation testing for Vitest and Jest, with the snapshot cached between runs.
+name: Mutator for JavaScript and TypeScript
+description: Diff-driven mutation testing for Vitest, Jest, Bun, and Playwright, with cached results.
 branding:
   icon: check-circle
   color: green
@@ -10,6 +10,18 @@ inputs:
       Git ref to diff against (--since). Defaults to the base commit of the pull request;
       outside pull requests the default is a full run, which keeps the cache warm.
     default: ''
+  runner:
+    description: Test runner (auto, vitest, jest, bun, or playwright). When unset, use the project config or auto detection.
+  include:
+    description: Source globs to mutate, one per line, relative to working-directory.
+  exclude:
+    description: Additional source globs to skip, one per line, relative to working-directory.
+  time-budget:
+    description: Time budget in seconds for starting mutants.
+  threshold-break:
+    description: Minimum mutation score (0 to 100) required to pass.
+  fail-on-survived:
+    description: Whether to fail when mutants survive (true or false).
   args:
     description: Extra command-line arguments, e.g. "--time-budget 300 --fail-on-survived".
     default: ''
@@ -81,13 +93,34 @@ runs:
       env:
         COMMAND: ${{ steps.resolve.outputs.command }}
         SINCE: ${{ steps.resolve.outputs.since }}
+        RUNNER: ${{ inputs.runner }}
+        INCLUDE: ${{ inputs.include }}
+        EXCLUDE: ${{ inputs.exclude }}
+        TIME_BUDGET: ${{ inputs.time-budget }}
+        THRESHOLD_BREAK: ${{ inputs.threshold-break }}
+        FAIL_ON_SURVIVED: ${{ inputs.fail-on-survived }}
         ARGS: ${{ inputs.args }}
         SHARD: ${{ inputs.shard }}
       run: |
-        set -- $ARGS
-        if [ -n "$SHARD" ]; then set -- --shard "$SHARD" "$@"; fi
-        if [ -n "$SINCE" ]; then set -- --since "$SINCE" "$@"; fi
-        $COMMAND "$@"
+        options=()
+        if [ -n "$SINCE" ]; then options+=(--since "$SINCE"); fi
+        if [ -n "$SHARD" ]; then options+=(--shard "$SHARD"); fi
+        if [ -n "$RUNNER" ]; then options+=(--runner "$RUNNER"); fi
+        if [ -n "$TIME_BUDGET" ]; then options+=(--time-budget "$TIME_BUDGET"); fi
+        if [ -n "$THRESHOLD_BREAK" ]; then options+=(--threshold-break "$THRESHOLD_BREAK"); fi
+        case "$FAIL_ON_SURVIVED" in
+          true) options+=(--fail-on-survived) ;;
+          false) options+=(--no-fail-on-survived) ;;
+          '') ;;
+          *) echo 'fail-on-survived must be true or false' >&2; exit 1 ;;
+        esac
+        while IFS= read -r glob; do
+          if [ -n "$glob" ]; then options+=(--include "$glob"); fi
+        done <<< "$INCLUDE"
+        while IFS= read -r glob; do
+          if [ -n "$glob" ]; then options+=(--exclude "$glob"); fi
+        done <<< "$EXCLUDE"
+        $COMMAND "${options[@]}" $ARGS
     # Saved even when the run fails the gate: the verdicts are still valid for the next run.
     - name: Save the snapshot
       if: always() && inputs.cache == 'true'

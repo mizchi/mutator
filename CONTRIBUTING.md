@@ -24,5 +24,16 @@ In a pull request, describe the failing behavior and how you verified the fix. U
 
 3. Merge the release pull request after its Linux and Windows checks pass. Create a new `v<version>` tag at the merged commit and push the tag. Tags are immutable. If the publish job needs a retry, rerun the same workflow at the same tag. If the source needs another fix, use the next patch version.
 4. The [release workflow](.github/workflows/release.yml) verifies the tagged revision on Linux and Windows, checks that the package versions match the tag, and publishes the pnpm tarballs using [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/). It creates the GitHub Release with the version summary and changelog. Verify that all eight npm versions are available and carry provenance.
+5. To list the Action, edit the GitHub Release, select **Publish this Action to the GitHub Marketplace**, and save the release. Verify that the Marketplace listing shows the new version. [GitHub Marketplace publishing requirements](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publish-in-github-marketplace)
 
 Each package's npm Trusted Publisher points to `mizchi/mutator` and `release.yml`. Keep that filename when editing the workflow. Pin the repository's GitHub Action to a full version and update the pin when upgrading.
+
+## Try jev-lint on this repository
+
+With `OPENROUTER_API_KEY` set, run the free Decider trial from the repository root:
+
+```sh
+npx -y jev-lint --no-config --model openrouter:perplexity/pplx-decider-v1.3:free
+```
+
+After confirmation, jev-lint uses up to 64 tracked filenames to suggest rules, prints the starter YAML, then lints up to three files (32 KiB total). For ongoing reviews and CI, we strongly recommend Jev with `TYPESAFE_API_KEY`, since the rule thresholds are calibrated on Jev.

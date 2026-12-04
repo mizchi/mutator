@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.7 - 2026-12-04
+
+### Added
+
+- **action:** Expose mutation settings as workflow inputs
 
 ## 0.5.6 - 2026-12-04
 

@@ -578,7 +578,7 @@ See the [Playwright coverage benchmark](docs/playwright-coverage-benchmark.md) f
 
 ## CI (pull requests)
 
-The action in this repository runs mutator on the pull request's diff and keeps `.mutator/` in the GitHub Actions cache, so a pull request only runs the mutants its diff can affect:
+The action runs mutation testing on the pull request's diff and caches `.mutator/` between runs. Set up Node.js 24 or later and install the project's test dependencies first. With `src/` and an auto-detected test runner, the action works without `with:` inputs, a `mutator.config.*` file, or a project dependency on `@mizchi/mutator`.
 
 ```yaml
 on:
@@ -594,15 +594,33 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
-      - uses: mizchi/mutator@v0.5.6
-        with:
-          version: '0.5.6'
-          args: --time-budget 600 --fail-on-survived
+      - uses: mizchi/mutator@v0.5.7
 ```
+
+Use `with:` to set the source paths, time budget, and score gate in the workflow.
+
+```yaml
+- uses: mizchi/mutator@v0.5.7
+  with:
+    include: |
+      lib/**/*.ts
+      app/**/*.tsx
+    exclude: '**/generated/**'
+    time-budget: '600'
+    threshold-break: '60'
+```
+
+The action passes supplied inputs as CLI flags, so they override the corresponding `mutator.config.*` values. Omitted mutation options use the project's config or CLI defaults. `args` comes last, so scalar CLI flags there take precedence and repeatable flags add entries.
 
 | input | default | |
 |---|---|---|
 | `since` | the pull request's base commit | `--since` ref. Outside pull requests the default is a full run; pass `${{ github.event.before }}` on pushes to run only the pushed commits. |
+| `runner` | CLI config or `auto` | `auto`, `vitest` (also Vite+), `jest`, `bun`, or `playwright` |
+| `include` | CLI config or supported sources under `src/` | source globs, one per line, relative to `working-directory` |
+| `exclude` | CLI config and built-in exclusions | additional source globs, one per line, relative to `working-directory` |
+| `time-budget` | CLI config or unlimited | time budget in seconds for starting mutants |
+| `threshold-break` | CLI config or disabled | minimum mutation score from `0` to `100` |
+| `fail-on-survived` | CLI config or `false` | set `true` to fail when mutants survive, or `false` to override the config |
 | `args` | | extra command-line arguments |
 | `shard` | | one-based `INDEX/COUNT`, e.g. `${{ matrix.shard }}/4`; passes `--shard` and isolates the Actions cache |
 | `working-directory` | `.` | project root |

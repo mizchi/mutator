@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.7 - 2026-12-04
+
+### Added
+
+- **action:** Set the runner, source globs, time budget, and quality gates with GitHub Actions inputs.
 
 ## 0.5.6 - 2026-12-04
 

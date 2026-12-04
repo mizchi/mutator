@@ -369,6 +369,27 @@ describe('type checking', { timeout: 120_000 }, () => {
     expect(replacedBody(report)).toMatchObject({ status: 'CompileError' });
   });
 
+  test('switching the directory that defines inherited paths rechecks cached kills', async () => {
+    const aliases = '{ "compilerOptions": { "paths": { "@app/*": ["./*.ts"] } } }';
+    const root = project({
+      'tsconfig.json': JSON.stringify({ extends: './bridge.json', compilerOptions: { strict: true, noEmit: true, module: 'nodenext' }, include: ['src'] }),
+      'bridge.json': '{ "extends": "./loose/base.json" }',
+      'loose/base.json': aliases,
+      'loose/choice.ts': "export type Choice = 'base' | '';",
+      'strict/base.json': aliases,
+      'strict/choice.ts': "export type Choice = 'base';",
+      'src/a.ts': "import type { Choice } from '@app/choice';\nexport function choose(): Choice { return 'base'; }",
+      'test/a.test.ts': "import { expect, test } from 'vitest';\nimport { choose } from '../src/a.ts';\ntest('choose', () => expect(choose()).toBe('base'));\n",
+    });
+    const changedLiteral = (report: Report) => report.entries.find((e) => e.mutant.original === "'base'" && e.mutant.replacement === "''");
+    const options = { root, concurrency: 1 };
+    expect(changedLiteral(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'run' });
+    expect(changedLiteral(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'reuse' });
+
+    write(root, 'bridge.json', '{ "extends": "./strict/base.json" }');
+    expect(changedLiteral(await expectSameAsCold(root))).toMatchObject({ status: 'CompileError' });
+  });
+
   test('type cache is invalidated by imported declarations without changing the function', async () => {
     const root = project({
       'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noUncheckedIndexedAccess: true, noEmit: true, target: 'es2022', module: 'nodenext', moduleResolution: 'nodenext' }, include: ['src'] }),

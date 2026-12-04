@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { type InstrumentOptions, type Mutant, type MutantResult, type RunSnapshot, hash, relativePath as relative } from '@mizchi/mutator-core';
-import { parseTsconfig } from 'get-tsconfig';
+import { createPathsMatcher, parseTsconfig } from 'get-tsconfig';
 import { type CliSnapshot, type MergedDryRun, type SourceInfo, scopeTable } from './coverage-cache.ts';
 import type { RunOptions } from './run.ts';
 import type { Runner } from './runner.ts';
@@ -63,12 +63,22 @@ function compilerConfigKey(root: string): string | undefined {
   const file = resolve(root, 'tsconfig.json');
   if (!existsSync(file)) return undefined;
   try {
-    return hash(JSON.stringify(parseTsconfig(file)));
+    const config = parseTsconfig(file);
+    const pathsBase = config.compilerOptions?.paths && compilerPathsBase(file, config);
+    return hash(JSON.stringify([config, pathsBase]));
   } catch {
     // Leave diagnostics to the checker. Without a complete configuration, a prior verdict
     // cannot be validated. Give this run its own key for both snapshot and checkpoint reuse.
     return randomUUID();
   }
+}
+
+/** Resolve a probe alias to capture the directory that owns inherited paths without an explicit baseUrl. */
+function compilerPathsBase(file: string, config: ReturnType<typeof parseTsconfig>): string {
+  const compilerOptions = { ...config.compilerOptions, paths: { '*': ['./*'] } };
+  const target = createPathsMatcher({ path: file, config: { ...config, compilerOptions } })?.('mutator-path-probe')[0];
+  if (target === undefined) throw new Error(`cannot resolve paths in ${file}`);
+  return relative(dirname(file), dirname(target));
 }
 
 /** Node version, mutation settings, and the content of the environment files (relative to root). */

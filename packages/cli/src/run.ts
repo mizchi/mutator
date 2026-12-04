@@ -20,9 +20,10 @@ import { applyAcceptance, staleJudge } from './accepted.ts';
 import { formatBaselineFailure } from './baseline.ts';
 import { type Shard, ownsMutant, validateShard } from './ci-shard.ts';
 import { Checkpoint } from './checkpoint.ts';
+import { ConfigError } from './config.ts';
 import type { MutationProgress } from './progress.ts';
 import type { RunEstimate } from './estimate.ts';
-import { type SpawningTest, childProcessReach, possiblyInChildProcess } from './child-process.ts';
+import { type SpawningTest, childProcessReach, isFile, possiblyInChildProcess } from './child-process.ts';
 import { type CliSnapshot, type MergedDryRun, mergeDryRun, planDryRun, testFileHashes } from './coverage-cache.ts';
 import { executeJobs } from './execute.ts';
 import { changedFiles } from './git.ts';
@@ -38,7 +39,7 @@ import { score } from './status.ts';
 import { type Job, applyTypecheck, classifyPlan, settleByTypecheck } from './tally.ts';
 import type { TimeoutRetries } from './timeout-retry.ts';
 import { type DetectionRegression, type SelectionReason, type TestChanges, changedTestIds, compareTests, detectionRegressions, reviewTestChanges, testChangeSelection } from './test-impact.ts';
-import { type EarlyTypecheck, type StreamedTypecheck, type TypecheckResult, TS_FILE, startTypecheck, streamTypecheck, typecheckJobs } from './typecheck.ts';
+import { type EarlyTypecheck, type StreamedTypecheck, type TypecheckResult, TS_FILE, namedTsconfig, startTypecheck, streamTypecheck, typecheckJobs } from './typecheck.ts';
 
 export interface RunOptions {
   root: string;
@@ -79,6 +80,8 @@ export interface RunOptions {
    * project has `typescript` and a tsconfig.json.
    */
   typecheck?: boolean | 'auto';
+  /** The tsconfig mutants are type-checked with, absolute or relative to the root (default: `tsconfig.json`). */
+  typecheckTsconfig?: string;
   /** Plugin modules (paths relative to root, package names) or plugin / mutator objects. */
   plugins?: readonly PluginSpec[];
   /** Mutators to skip, built-in or custom, by name. */
@@ -254,6 +257,11 @@ export async function runMutation(options: RunOptions): Promise<Report> {
   // Scan and instrument from that same root so include filters and mutant keys agree.
   const root = realpathSync.native(resolve(options.root));
   const log = options.log ?? (() => {});
+  // From the real root, as mutationSettings resolves it: the checker and the cache key read the same file.
+  const named = namedTsconfig({ ...options, root });
+  const tsconfig = named === undefined ? undefined : resolve(root, named);
+  // A missing tsconfig.json turns the type check off (`auto`): a named file that is missing is a mistake, also when it names the default.
+  if (tsconfig !== undefined && !isFile(tsconfig)) throw new ConfigError(`typecheck tsconfig not found: ${tsconfig}`);
   const { files, plugins, arid, instrumentOptions, runner, sessionOptions } = await resolveSetup(root, options, log);
   const session = await createRunnerSession(runner, sessionOptions);
   // In a Bun project, Bun's checker may find the type errors (see createTypeChecker).
@@ -312,7 +320,7 @@ export async function runMutation(options: RunOptions): Promise<Report> {
     const skipped = lines && skippedInDiff(root, lines);
     // Sampled over every mutant, not only those needing a run: the choice must not depend on the cache.
     const sampled = options.mutantsPerLine !== undefined ? selectPerLine(mutants, options.mutantsPerLine) : undefined;
-    early = touched && options.typecheck !== false ? startTypecheck(root, mutants.filter((m) => owns(m.key) && m.ignored === undefined && TS_FILE.test(m.file) && touched.has(m.key) && (!sampled || sampled.has(m.key))), { cache: reusable?.typecheck, preferBun }) : undefined;
+    early = touched && options.typecheck !== false ? startTypecheck(root, mutants.filter((m) => owns(m.key) && m.ignored === undefined && TS_FILE.test(m.file) && touched.has(m.key) && (!sampled || sampled.has(m.key))), { cache: reusable?.typecheck, preferBun, tsconfig }) : undefined;
     const dryStarted = performance.now();
     const dry = await session.dryRun(collectFiles?.map((f) => join(root, f)));
     const dryRunMs = performance.now() - dryStarted;
@@ -382,7 +390,7 @@ export async function runMutation(options: RunOptions): Promise<Report> {
     const alongside = jobs.length > 0 && (options.typecheck ?? 'auto') === 'auto' && !early && deadline === undefined && !preferBun;
     let typecheck: TypecheckResult = { errors: new Map(), equivalent: new Map(), unchecked: new Set() };
     if (!alongside) {
-      typecheck = await typecheckJobs(root, options.typecheck ?? 'auto', [...jobs.map((j) => j.entry.mutant), ...undecided], log, { early, cache: reusable?.typecheck, deadline, preferBun });
+      typecheck = await typecheckJobs(root, options.typecheck ?? 'auto', [...jobs.map((j) => j.entry.mutant), ...undecided], log, { early, cache: reusable?.typecheck, deadline, preferBun, tsconfig });
       applyTypecheck(tally, jobs, notInfected, typecheck, unreached);
     }
     const decided = [...(typecheck.errors.size ? [`${typecheck.errors.size} do not type-check`] : []), ...(typecheck.equivalent.size ? [`${typecheck.equivalent.size} equivalent by types`] : [])];
@@ -401,7 +409,7 @@ export async function runMutation(options: RunOptions): Promise<Report> {
     const resumed = jobs.length - remaining.length;
     // Mutants restored from the checkpoint go last: only their cache entry needs them.
     const pendingJobs = new Set(remaining);
-    const checking = alongside ? streamTypecheck(root, [...remaining, ...jobs.filter((j) => !pendingJobs.has(j))].map((j) => j.entry.mutant).concat(undecided), log, { cache: reusable?.typecheck }) : undefined;
+    const checking = alongside ? streamTypecheck(root, [...remaining, ...jobs.filter((j) => !pendingJobs.has(j))].map((j) => j.entry.mutant).concat(undecided), log, { cache: reusable?.typecheck, tsconfig }) : undefined;
     stream = checking;
     // Verdicts the type-check cache already holds settle now: those mutants are not "to run".
     let cachedVerdicts = 0;

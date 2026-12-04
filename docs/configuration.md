@@ -23,6 +23,7 @@ export default defineConfig({
   thresholds: { high: 80, low: 60, break: 50 },
   failOnSurvived: false,
   typecheck: 'auto',                      // boolean | 'auto'
+  typecheckTsconfig: 'tsconfig.mutants.json', // default: tsconfig.json
   mutantsPerLine: 1,                      // default: unlimited
   timeBudget: 600,                        // seconds; default: unlimited
   critical: ['src/auth/**'],              // every mutant here must be killed or accepted
@@ -118,8 +119,17 @@ Mutants of TypeScript files are type-checked with the project's own `typescript`
 
 With `typecheck: 'auto'`, no `--time-budget` and no Bun checker, the check runs on a worker thread alongside mutant execution instead of before it. Mutants are checked in batches of 25, in the order they start running, and each mutant waits only for its own batch. The check is faster per mutant than a run, so it stays ahead and a mutant that does not compile is still never run. On ufo (864 runs, 1046 mutants checked) this took the cold run from 34 s to 29 s. `--since` keeps the check that starts alongside the dry run, and `--time-budget` the check-first order it needs to stop on time.
 
-`typecheck: 'auto'` (default) enables it when `tsconfig.json` and one of those checkers are present, and otherwise prints `typecheck skipped: …` with the reason; `--no-typecheck` / `typecheck: false` disables it. Only the mutated file's diagnostics are compared, so a mutant whose error appears only in other files (e.g. through an inferred return type) is still run and judged by the tests.
+`typecheck: 'auto'` (default) enables it when the tsconfig to check with (`tsconfig.json`, or the one `typecheckTsconfig` names) and one of those checkers are present, and otherwise prints `typecheck skipped: …` with the reason. A named tsconfig that does not exist is an error instead. `--no-typecheck` / `typecheck: false` disables it. Only the mutated file's diagnostics are compared, so a mutant whose error appears only in other files (e.g. through an inferred return type) is still run and judged by the tests.
 
-Type verdicts, including CompileError and equivalence decisions, are cached with the source and the compiler's observed files, configurations and resolution directories. Changes to imported declarations, previously missing imports or discovered source files invalidate this cache. A change to the effective tsconfig, including settings inherited through `extends`, also invalidates snapshot and checkpoint verdicts. Unchanged reruns can reuse type verdicts without starting the checker.
+Mutants are checked with `<root>/tsconfig.json`. `--typecheck-tsconfig <file>` / `typecheckTsconfig` names another one. A project whose tsconfig also checks code quality needs this: with `noUnusedLocals`, `noUnusedParameters` or `allowUnreachableCode: false`, a mutant that empties a body or turns a condition into `false` leaves a name unused or code unreachable, and becomes `CompileError` although it would run. Check mutants with a tsconfig that extends the project's without those options:
+
+```json
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noUnusedLocals": false, "noUnusedParameters": false, "allowUnreachableCode": true }
+}
+```
+
+Type verdicts, including CompileError and equivalence decisions, are cached with the source and the compiler's observed files, configurations and resolution directories. Changes to imported declarations, previously missing imports or discovered source files invalidate this cache. Switching to another tsconfig, or a change to the effective one (the named one with `typecheckTsconfig`), including settings inherited through `extends`, also invalidates snapshot and checkpoint verdicts. Unchanged reruns can reuse type verdicts without starting the checker.
 
 The same pass drops mutants the types prove equivalent, on both TypeScript backends, also when Bun's checker finds the type errors (not with Bun's checker alone): `a?.b` → `a.b` (and `a?.()` → `a()`, `a?.[k]` → `a[k]`) when the type of `a` excludes `null` and `undefined`. They are reported `Ignored` with `statusReason: equivalent: a is never nullish`, are not run, stay outside the score and `--fail-on-survived`, and the summary counts them (`equivalent by types: N`). This needs both `strictNullChecks` (or `strict`) and `noUncheckedIndexedAccess`: without the latter `xs[0]` is typed `string` but is `undefined` for `[]`, and on ufo all four mutants of that kind were killed. Types can still be wrong (a cast, an `any` assigned to a typed variable, a test passing `undefined as any`, `globalThis.process` in a browser); a dropped mutant is then one a test could have killed. `??` mutants are not dropped: the `??` → `&&` mutant differs whenever the left side is truthy. Mutants that would otherwise run or be decided by weak mutation are considered, and so are `NoCoverage` ones in scope: a mutant no test reaches but that does not compile is a `CompileError`, not a gap to close.

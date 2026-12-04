@@ -15,12 +15,26 @@ export const BASELINE_HINT =
   'that raises testTimeout and the async util timeouts (set NODE_DEBUG=mutator for more detail).';
 
 /** Drops the project root from paths in a message (native and `/` separated, as Vite reports on Windows). */
-/** `message` with paths under `root` written relative to it. */
-export function relativize(message: string, root: string | undefined): string {
+function relativize(message: string, root: string | undefined): string {
   if (!root) return message;
   let out = message.split(`${root}${sep}`).join('');
   if (sep !== '/') out = out.split(`${root.replaceAll(sep, '/')}/`).join('');
   return out;
+}
+
+/** A path's characters after the root: up to whitespace, a quote, a bracket, or the `:` before a line number. */
+const PATH_REST = String.raw`[^\s'"\x60()<>\[\]:,]*`;
+
+/**
+ * `relativize` for text that reports and caches keep: a path under the root is written with `/` on
+ * every platform. Only those paths change; other backslashes in the message stay as they are.
+ */
+export function portablePaths(message: string, root: string | undefined, separator: string = sep): string {
+  if (!root) return message;
+  if (separator === '/') return message.split(`${root}/`).join('');
+  const prefixes = [`${root}${separator}`, `${root.replaceAll(separator, '/')}/`];
+  const underRoot = new RegExp(`(?:${prefixes.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(${PATH_REST})`, 'g');
+  return message.replace(underRoot, (_, rest: string) => rest.replaceAll(separator, '/'));
 }
 
 /** The first lines of a runner's error message, without colors, each line cut to a bounded length. */

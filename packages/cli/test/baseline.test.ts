@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, test } from 'vitest';
-import { formatBaselineFailure } from '../src/baseline.ts';
+import { formatBaselineFailure, portablePaths } from '../src/baseline.ts';
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url));
 const tmpRoot = fileURLToPath(new URL('../../../.tmp', import.meta.url));
@@ -55,6 +55,27 @@ describe('formatBaselineFailure', () => {
     const text = formatBaselineFailure({ failed: ['a'], failures: new Map([['a', '\u001b[31mError: red\u001b[39m']]) });
     expect(text).toContain('    Error: red');
     expect(text).not.toContain('\u001b');
+  });
+});
+
+describe('portablePaths', () => {
+  const root = 'C:\\work\\app';
+
+  test('writes a Windows path under the root relative to it, with /', () => {
+    expect(portablePaths('test\\a.test.ts: boot failed in C:\\work\\app\\src\\boot.ts', root, '\\')).toBe('test\\a.test.ts: boot failed in src/boot.ts');
+  });
+
+  test('stops at the line number, a bracket or a quote, and leaves other backslashes alone', () => {
+    const message = "at f (C:\\work\\app\\src\\a.ts:3:7) read 'C:\\work\\app\\data\\x.json' not D:\\other\\y.ts or \\n";
+    expect(portablePaths(message, root, '\\')).toBe("at f (src/a.ts:3:7) read 'data/x.json' not D:\\other\\y.ts or \\n");
+  });
+
+  test('takes the root with / as Vite writes it on Windows', () => {
+    expect(portablePaths('boot failed in C:/work/app/src/boot.ts', root, '\\')).toBe('boot failed in src/boot.ts');
+  });
+
+  test('on POSIX only drops the root', () => {
+    expect(portablePaths('boot failed in /work/app/src/boot.ts and /work/application/x.ts', '/work/app', '/')).toBe('boot failed in src/boot.ts and /work/application/x.ts');
   });
 });
 

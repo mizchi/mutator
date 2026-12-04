@@ -4,7 +4,7 @@ import { type MutantStatus, type Session, estimatedCost, orderByCost, relativePa
 import type { Checkpoint } from './checkpoint.ts';
 import type { MutationProgress } from './progress.ts';
 import type { MergedDryRun } from './coverage-cache.ts';
-import { relativize } from './baseline.ts';
+import { portablePaths } from './baseline.ts';
 import { oneLine } from './report.ts';
 import type { ReportEntry } from './run.ts';
 import { type Runner, type RunnerSessionOptions, createRunnerSession } from './runner.ts';
@@ -128,7 +128,7 @@ export async function executeJobs(jobs: Job[], tally: Tally, ctx: ExecuteContext
       const message = retries.count(retried, outcome.status);
       if (message) log(`${message}: ${outcome.status} ${relative(root, entry.mutant.file)}:${entry.mutant.location.start.line}`);
       // Relative before anything keeps it: the checkpoint, the shard merge, the report and the snapshot.
-      return outcome.reason ? { ...outcome, reason: `error: ${relativize(outcome.reason.slice('error: '.length), root)}` } : outcome;
+      return outcome.reason ? { ...outcome, reason: `error: ${portablePaths(outcome.reason.slice('error: '.length), root)}` } : outcome;
     },
     onDone: (job, outcome) => {
       ctx.checkpoint?.save(job, outcome);

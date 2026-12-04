@@ -32,7 +32,7 @@ import {
   relativePath as relative,
 } from '@mizchi/mutator-core';
 import { type Bunfig, listTestFiles, readBunfig } from './config.ts';
-import { type JunitFile, parseJunit } from './junit.ts';
+import { type JunitFile, type JunitTest, parseJunit } from './junit.ts';
 
 // Published builds run from dist/; the preload ships in src/.
 export const PRELOAD = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './preload.js' : '../src/preload.js', import.meta.url));
@@ -399,21 +399,41 @@ export function idName(fullName: string): string {
 }
 
 /**
- * The test ids of a reported file, `#n` numbering repeated names in report order. A mutant
- * run's report lists concurrent tests in the order they end, and --bail leaves out tests that
- * did not run: there the nth test with a full name takes the nth id of the dry run's `index`
- * with that full name.
+ * Orders the Bun names of tests that share an id name, for numbering them: by the line and
+ * column of their stack frames, then by the names themselves. Unlike report order, this is the
+ * same in every run of the same source, and adding lines above the tests keeps it.
  */
-function* identify(file: JunitFile, root: string, index?: ReadonlyMap<string, TestLocation>): Generator<{ id: string; test: JunitFile['tests'][number] }> {
+export function sourceOrder(a: string, b: string): number {
+  if (a === b) return 0;
+  const [p, q] = [framePositions(a), framePositions(b)];
+  for (let i = 0; i < p.length && i < q.length; i++) if (p[i] !== q[i]) return p[i]! - q[i]!;
+  return p.length - q.length || (a < b ? -1 : 1);
+}
+
+/** The line and column of every stack frame in a full name, in order. */
+const framePositions = (fullName: string): number[] => [...fullName.matchAll(/^ +at .*:(\d+):(\d+)\)?$/gm)].flatMap((m) => [Number(m[1]), Number(m[2])]);
+
+/**
+ * The test ids of a reported file, `#n` numbering repeated names. The report lists concurrent
+ * tests in the order they end, so tests whose full names differ are numbered in `sourceOrder`;
+ * only equal full names are numbered in report order. A mutant run's report may also be cut
+ * short (--bail leaves out tests that did not run): there the nth test with a full name takes
+ * the nth id of the dry run's `index` with that full name.
+ */
+function* identify(file: JunitFile, root: string, index?: ReadonlyMap<string, TestLocation>): Generator<{ id: string; test: JunitTest }> {
   const rel = relative(root, resolve(root, file.file));
   const distinct = numberDuplicates();
-  // Per name, the indexed ids not taken yet, by full name.
-  const indexed = new Map<string, Map<string, string[]>>();
-  for (const test of file.tests) {
-    const name = `${rel}#${idName(test.fullName)}`;
-    if (index && !indexed.has(name)) indexed.set(name, idsByFullName(index, name));
-    yield { id: indexed.get(name)?.get(test.fullName)?.shift() ?? distinct(name), test };
+  const ids = new Map<JunitTest, string>();
+  for (const [name, tests] of Map.groupBy(file.tests, (test) => `${rel}#${idName(test.fullName)}`)) {
+    for (const test of tests.toSorted((a, b) => sourceOrder(a.fullName, b.fullName))) ids.set(test, distinct(name));
+    if (!index) continue;
+    const indexed = idsByFullName(index, name);
+    for (const test of tests) {
+      const id = indexed.get(test.fullName)?.shift();
+      if (id !== undefined) ids.set(test, id);
+    }
   }
+  for (const test of file.tests) yield { id: ids.get(test)!, test };
 }
 
 /** The ids numbering `name` in the index, by full name, in order. */

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HIT_LIMIT_MESSAGE, type Session, classifyRun } from '@mizchi/mutator-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { createBunSession, fitsCommandLine, idName, pathFilter, withFailures } from '../src/session.ts';
+import { createBunSession, fitsCommandLine, idName, pathFilter, sourceOrder, withFailures } from '../src/session.ts';
 
 // Only a missing Bun skips; one that fails to start fails the tests.
 const hasBun = (spawnSync('bun', ['--version']).error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT';
@@ -45,6 +45,24 @@ test('a test id holds an Error in the name without its source excerpt, caret and
   // one line is kept.
   expect(idName('big {\n  1 | 2\n  ^ a ^\n}')).toBe('big { 1 | 2 ^ a ^ }');
   expect(idName('  keeps  its spaces | 1 | ')).toBe('  keeps  its spaces | 1 | ');
+});
+
+test('tests that share an id name are numbered by where their Errors were made, not by report order', () => {
+  // As Bun names the rows of `test.each([[new Error('x')], [new Error('x')]])('row %p', ...)` on `line`.
+  const named = (line: number, column: number) => `row ${line} | code\n${' '.repeat(column)}^\nerror: x\n      at /p/a.test.ts:${line}:${column}\n`;
+  const sorted = (names: string[]) => names.toSorted(sourceOrder);
+  // Two Errors on one line: by column, whichever test the report lists first.
+  expect(sorted([named(6, 52), named(6, 28)])).toEqual([named(6, 28), named(6, 52)]);
+  expect(sorted([named(6, 28), named(6, 52)])).toEqual([named(6, 28), named(6, 52)]);
+  // On other lines: by line number, also where the names as text sort the other way.
+  expect(sorted([named(10, 5), named(9, 5)])).toEqual([named(9, 5), named(10, 5)]);
+  expect(sorted([named(100, 5), named(99, 5)])).toEqual([named(99, 5), named(100, 5)]);
+  // An Error with a cause: by the first frame that differs.
+  const caused = (column: number) => `${named(6, 28)}${named(7, column)}`;
+  expect(sorted([caused(40), caused(9)])).toEqual([caused(9), caused(40)]);
+  // Names without frames: as text. Equal names are not reordered.
+  expect(sorted(['a\n b', 'a\n  b'])).toEqual(['a\n  b', 'a\n b']);
+  expect(sourceOrder(named(6, 28), named(6, 28))).toBe(0);
 });
 
 test('a selected failure of the first run counts next to a different one in the rerun', () => {
@@ -287,9 +305,14 @@ describe.skipIf(!hasBun)('bun session', { timeout: 60_000 }, () => {
       expect(dry.tests.map((t) => t.id)).toEqual([`${C}#ends error: late`, `${C}#ends error: late#2`, `${T}#rethrows error: boom`, boom2, bad, `${T}#rethrows error: boom#3`, boom4, `${T}#repeats`, repeats2]);
       const mutant = session.mutants().find((m) => m.original.includes('throw error') && m.replacement === '{}')!;
       expect(await session.runMutant(mutant.key, [boom2, bad, boom4, repeats2], { timeoutMs: 10_000, earlyExit: false })).toMatchObject({ status: 'Killed', killedBy: [boom2, bad, boom4] });
-      // Concurrent tests keep their ids when they end in the other order, and in a report --bail
-      // cut short: here the second one fails first, and the first one is left out.
-      process.env.MUTATOR_TEST_SWAP = '1';
+      // Concurrent tests keep their ids in a fresh dry run where they end in the other order.
+      process.env.MUTATOR_TEST_SWAP = 'pass';
+      const swappedDry = await session.dryRun();
+      expect(swappedDry.tests.map((t) => t.id).slice(0, 2)).toEqual([`${C}#ends error: late#2`, `${C}#ends error: late`]);
+      expect(Object.fromEntries(swappedDry.index)).toEqual(Object.fromEntries(dry.index));
+      // And in a mutant run's report --bail cut short: here the second one fails first, and the
+      // first one is left out.
+      process.env.MUTATOR_TEST_SWAP = 'fail';
       const swapped = await session.runMutant('no-such-mutant', [`${C}#ends error: late#2`], { timeoutMs: 10_000, isStatic: true });
       expect(swapped).toMatchObject({ status: 'Killed', killedBy: [`${C}#ends error: late#2`] });
       // An index from another checkout has other paths in Bun's names: they are numbered again.

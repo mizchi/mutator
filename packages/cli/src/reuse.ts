@@ -2,7 +2,7 @@
 // (Node, lockfiles, tsconfig, runner config, mutation settings), and keeps the results of
 // mutants this run did not decide.
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { type InstrumentOptions, type Mutant, type MutantResult, type RunSnapshot, hash, relativePath as relative } from '@mizchi/mutator-core';
 import { createPathsMatcher, parseTsconfig } from 'get-tsconfig';
@@ -96,11 +96,12 @@ export class SnapshotError extends Error {}
  * recorded them.
  */
 export async function loadWarmSnapshot(options: RunOptions): Promise<{ snapshot: CliSnapshot; files: string[] } | undefined> {
-  const root = resolve(options.root);
-  const candidates = snapshotFiles(root, options);
+  const requestedRoot = resolve(options.root);
+  const candidates = snapshotFiles(requestedRoot, options);
   if (!candidates.some(path => existsSync(path))) return undefined;
+  const root = realpathSync.native(requestedRoot);
   const setup = await resolveSetup(root, options, () => {});
-  const settings = mutationSettings(options, setup);
+  const settings = mutationSettings({ ...options, root }, setup);
   const snapshotPath = candidates.find((path) => {
     const cached = readSnapshot(path, root) as CliSnapshot | undefined;
     return cached?.toolVersion === SNAPSHOT_VERSION && cached.envFiles && cached.envHash === environmentHash(root, settings, cached.envFiles);

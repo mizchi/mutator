@@ -269,7 +269,7 @@ export async function runMutation(options: RunOptions): Promise<Report> {
     const { mutants, sources, graphSources, sourceHashes } = collectSources(root, files, instrumentOptions);
     const mutated = new Set(files.map((f) => relative(root, f)));
     const envFiles = environmentFiles(root, session.configFiles().map((f) => relative(root, f)));
-    const envHash = environmentHash(root, mutationSettings(options, { runner, arid, plugins }), envFiles);
+    const envHash = environmentHash(root, mutationSettings({ ...options, root }, { runner, arid, plugins }), envFiles);
     const paths = snapshotFiles(root, options, envHash);
     const snapshotPath = paths[0]!;
     let previous: CliSnapshot | undefined;

@@ -145,7 +145,7 @@ The matrix also includes an `observations` record for every collected test: `det
 |---|---|
 | `0` | ok |
 | `1` | invalid options or config file |
-| `2` | quality gate failed: score below `thresholds.break`, a survived mutant with `--fail-on-survived`, or an undetected mutant in a critical region |
+| `2` | Quality gate failed. The score fell below `thresholds.break`, a mutant survived with `--fail-on-survived`, or a critical mutant went undetected or remained pending. |
 | `4` | tests fail without mutants (baseline) |
 
 ## Critical regions
@@ -161,6 +161,8 @@ export function canRefund(user: User, order: Order): boolean {
 
 The comment marks the first function or class that starts on the next line (a declaration, an arrow function assigned to a variable, a method, or a class); a comment followed by anything else marks nothing.
 
-In a critical region, any undetected mutant (not detected, not infected or not reached) fails the run with exit 2, whatever `thresholds` and `--fail-on-survived` say. Accepted mutants (`mutator accept`) are allowed, and the summary lists them with their reasons. Mutants *possibly reached in a child process* still count: critical code should be tested in process, where mutants are observed. `Pending` (sampled out or over the time budget), `CompileError` and `Ignored` mutants do not count, and with `--since` only the mutants the run reports (in the diff, or rechecked) do. The summary adds a `critical regions:` line with its own score and counts, and lists the undetected critical mutants first, under their own heading. The agent reporter marks their gaps `critical: true`, and `mutation.json` prefixes their `statusReason` with `critical region: must be killed or accepted`.
+An undetected critical mutant (not detected, not infected, or not reached) fails the run with exit 2 regardless of `thresholds` or `--fail-on-survived`. Critical mutants left `Pending` by `--mutants-per-line` or `--time-budget` also fail the gate. The critical-region score uses detected and undetected verdicts. The summary lists pending critical mutants separately as `not run` and lists accepted mutants (`mutator accept`) with their reasons. Mutants *possibly reached in a child process* count as undetected. Test critical code in process so the runner can observe the mutants.
+
+The critical score excludes `CompileError` and `Ignored` mutants. With `--since`, the gate covers the critical mutants the run reports, including in-diff mutants and rechecks. The summary lists undetected critical mutants first under their own heading. The agent reporter marks their gaps `critical: true`, and `mutation.json` prefixes their `statusReason` with `critical region: must be killed or accepted`.
 
 This is not the same as a global threshold. A project-wide score should not be a KPI, because equivalent mutants cap it below 100%, and raising `thresholds.break` to 100 would force a decision on every equivalent mutant in code nobody worries about. A critical region asks for that decision only where a missed fault is expensive, and an equivalent mutant there is settled once with `mutator accept`, which records the reason for review instead of hiding it in a lower number.

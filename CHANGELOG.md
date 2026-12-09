@@ -1,5 +1,35 @@
 # Changelog
 
+
+## 0.5.8 - 2026-12-09
+
+### Added
+
+- **cli:** --typecheck-tsconfig type-checks mutants with another tsconfig by @schutzelaars
+
+### Fixed
+
+- **typecheck:** Keep Bun's checker from hanging the run, in fewer builds on worker processes by @noughts
+- **typecheck:** Return from Bun's check once its workers have exited by @noughts
+- **typecheck:** Keep TypeChecker.check synchronous, with the workers behind checkAsync by @noughts
+- **bun:** Keep Bun's source excerpts out of test ids by @noughts
+- **bun:** Remove only excerpt lines that end at a caret line by @noughts
+- **bun:** Remove only stack frames that carry a location by @noughts
+- **bun:** Give mutant-run tests the dry run's ids by Bun's names by @noughts
+- **bun:** Match tests with identical names to their own indexed ids by @noughts
+- **bun:** Number tests that share an id name by source position by @noughts
+- Keep the error behind a RuntimeError or CompileError as its statusReason by @schutzelaars
+- **cli:** Keep a runtime error relative when a run resumes from its checkpoint by @schutzelaars
+- **cli:** Write project paths in a runtime error's reason with / on Windows by @schutzelaars
+- **jest:** Name the error, not Jest's heading, when a test file fails to load by @schutzelaars
+- **cli:** Keep quoted paths whole and match the root only at a path start by @schutzelaars
+- **cli:** A named tsconfig.json that is missing is a config error too by @schutzelaars
+- **cli:** An edit to a config the named tsconfig extends starts cold by @schutzelaars
+
+### Changed
+
+- **bun:** Read each name's indexed ids once per report by @noughts
+
 ## 0.5.7 - 2026-12-04
 
 ### Added

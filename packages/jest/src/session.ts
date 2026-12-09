@@ -352,13 +352,18 @@ function collectDryRun(report: JsonReport, coverageByFile: ReadonlyMap<string, F
 }
 
 /** The run as classifyRun reads it. */
+/** Jest heads the error of a file that did not load with this line; the error itself follows it. */
+const SUITE_HEADING = /^\s*● Test suite failed to run\s*/;
+/** Jest colors its messages when the environment asks for it, as CI does. */
+const ANSI = /\u001b\[[0-9;]*m/g;
+
 function runReport(report: JsonReport, root: string, testIds: readonly string[]): RunReport {
   const tests: RunReport['tests'][number][] = [];
   const fileErrors: RunReport['fileErrors'][number][] = [];
   for (const suite of report.testResults) {
     // A file that failed with no failing test failed outside its tests (it did not load).
     if (suite.status === 'failed' && !suite.assertionResults.some((a) => a.status === 'failed')) {
-      fileErrors.push({ file: relative(root, suite.name), message: suite.message ?? '' });
+      fileErrors.push({ file: relative(root, suite.name), message: (suite.message ?? '').replace(ANSI, '').replace(SUITE_HEADING, '') });
     }
     for (const { id, assertion } of identify(suite, root)) tests.push({ id, failed: assertion.status === 'failed', messages: assertion.failureMessages ?? [] });
   }

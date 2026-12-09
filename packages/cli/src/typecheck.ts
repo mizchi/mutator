@@ -1,10 +1,26 @@
 // Type checking of mutants with the project's TypeScript, before any of them runs.
-import { join } from 'node:path';
-import type { Mutant } from '@mizchi/mutator-core';
+import { realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { type Mutant, relativePath as relative } from '@mizchi/mutator-core';
 import { type TypeChecker, type TypecheckInputs, checkInWorker, createTypeChecker } from '@mizchi/mutator-typecheck';
 import { type TypecheckCache, cachedTypechecks, storeTypechecks } from './typecheck-cache.ts';
 
 export const TS_FILE = /\.(c|m)?tsx?$/;
+
+const real = (path: string): string => {
+  try { return realpathSync.native(path); } catch { return path; }
+};
+
+/**
+ * The tsconfig a run names for the type check, relative to the real path of its root (as `runMutation`
+ * resolves it, so the compiler finds the mutated files in its program however the root is spelled).
+ * Undefined when the run names none, or nothing reads it (the type check is off).
+ */
+export function namedTsconfig(options: { root: string; typecheck?: boolean | 'auto'; typecheckTsconfig?: string }): string | undefined {
+  if (options.typecheck === false || options.typecheckTsconfig === undefined) return undefined;
+  const path = resolve(options.root, options.typecheckTsconfig);
+  return relative(real(resolve(options.root)), join(real(dirname(path)), basename(path)));
+}
 
 /** Mutant key -> first new type error, and mutant key -> `equivalent: ...` (proven by types). */
 export interface TypecheckResult {
@@ -39,6 +55,8 @@ export interface TypecheckOptions {
   deadline?: number | undefined;
   /** The project runs on Bun, so Bun's checker may find the type errors (see createTypeChecker). */
   preferBun?: boolean | undefined;
+  /** Absolute path of the tsconfig to check with (default: `<root>/tsconfig.json`). */
+  tsconfig?: string | undefined;
   /** Test seams. */
   now?: () => number;
   batchSize?: number;
@@ -46,12 +64,12 @@ export interface TypecheckOptions {
 }
 
 /** Type-check `mutants` on a worker thread; a failure there leaves them to `typecheckJobs`. */
-export function startTypecheck(root: string, mutants: readonly Mutant[], { cache, preferBun }: Pick<TypecheckOptions, 'cache' | 'preferBun'> = {}): EarlyTypecheck | undefined {
+export function startTypecheck(root: string, mutants: readonly Mutant[], { cache, preferBun, tsconfig }: Pick<TypecheckOptions, 'cache' | 'preferBun' | 'tsconfig'> = {}): EarlyTypecheck | undefined {
   mutants = cachedTypechecks(root, cache, mutants).missing;
   if (mutants.length === 0) return undefined;
   const started = performance.now();
   const abort = new AbortController();
-  const result = checkInWorker({ root, preferBun, signal: abort.signal }, mutants).then(
+  const result = checkInWorker({ root, preferBun, tsconfig, signal: abort.signal }, mutants).then(
     (checked) => checked && { ...checked, equivalent: checked.equivalent as TypecheckResult['equivalent'], durationMs: performance.now() - started },
     () => undefined,
   );
@@ -92,7 +110,7 @@ export async function typecheckJobs(root: string, setting: boolean | 'auto', mut
     return { errors, equivalent, unchecked, timedOut, ...(next ? { cache: next } : {}) };
   };
   if (candidates.length === 0) return finish();
-  const checker = await (options.createChecker ?? ((r) => createTypeChecker({ root: r, preferBun: options.preferBun, log })))(root);
+  const checker = await (options.createChecker ?? ((r) => createTypeChecker({ root: r, preferBun: options.preferBun, tsconfig: options.tsconfig, log })))(root);
   if (!checker) {
     const missing = 'needs a tsconfig.json and either the typescript package or Bun 1.4+ (bun check)';
     if (setting === true) throw new Error(`typecheck: ${missing}`);
@@ -146,8 +164,13 @@ function addHits(hits: ReturnType<typeof cachedTypechecks>['hits'], errors: Map<
   }
 }
 
+/** A CompileError's reason: the first line of the first new diagnostic. */
+export function typeErrorReason(diagnostic: string): `type error: ${string}` {
+  return `type error: ${diagnostic.split('\n', 1)[0]!.trim()}`;
+}
+
 /** What type checking decided for a mutant: it does not compile, or it is equivalent. */
-export type TypecheckVerdict = { status: 'CompileError' } | { status: 'Ignored'; reason: `equivalent: ${string}` };
+export type TypecheckVerdict = { status: 'CompileError'; reason: `type error: ${string}` } | { status: 'Ignored'; reason: `equivalent: ${string}` };
 
 /** Type checking that runs while mutants execute: each verdict arrives with its batch. */
 export interface StreamedTypecheck {
@@ -175,7 +198,7 @@ export function streamTypecheck(
   root: string,
   mutants: readonly Mutant[],
   log: (message: string) => void,
-  options: { cache?: TypecheckCache | undefined; checkInWorker?: typeof checkInWorker } = {},
+  options: Pick<TypecheckOptions, 'cache' | 'tsconfig'> & { checkInWorker?: typeof checkInWorker } = {},
 ): StreamedTypecheck {
   const all = mutants.filter((m) => TS_FILE.test(m.file));
   const cached = cachedTypechecks(root, options.cache, all);
@@ -183,7 +206,8 @@ export function streamTypecheck(
   const { errors, equivalent, timedOut } = result;
   addHits(cached.hits, errors, equivalent);
   const known = (key: string): TypecheckVerdict | undefined => {
-    if (errors.has(key)) return { status: 'CompileError' };
+    const error = errors.get(key);
+    if (error !== undefined) return { status: 'CompileError', reason: typeErrorReason(error) };
     const reason = equivalent.get(key);
     return reason === undefined ? undefined : { status: 'Ignored', reason };
   };
@@ -198,7 +222,7 @@ export function streamTypecheck(
   const started = performance.now();
   const check = options.checkInWorker ?? checkInWorker;
   const abort = new AbortController();
-  const run = cached.missing.length === 0 ? Promise.resolve(undefined) : check({ root, batchSize: STREAM_BATCH, signal: abort.signal }, cached.missing, {
+  const run = cached.missing.length === 0 ? Promise.resolve(undefined) : check({ root, tsconfig: options.tsconfig, batchSize: STREAM_BATCH, signal: abort.signal }, cached.missing, {
     onBatch: (batch) => {
       for (const [key, value] of batch.errors) errors.set(key, value);
       for (const [key, value] of batch.equivalent) equivalent.set(key, value as `equivalent: ${string}`);

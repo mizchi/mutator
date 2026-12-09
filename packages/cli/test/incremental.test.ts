@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, test } from 'vitest';
 import { formatSummary } from '../src/report.ts';
 import { loadWarmSnapshot } from '../src/reuse.ts';
-import { BaselineError, type Report, runMutation } from '../src/run.ts';
+import { BaselineError, type Report, type RunOptions, runMutation } from '../src/run.ts';
 import { readSnapshot } from '../src/snapshot.ts';
 import { fixtureGit } from './fixture-git.ts';
 
@@ -31,9 +31,9 @@ const edit = (root: string, file: string, from: string, to: string) => write(roo
 const verdicts = (r: Report) =>
   r.entries.map((e) => `${e.mutant.scope.id} ${e.mutant.original} -> ${e.mutant.replacement} = ${e.status}`.replace(/\s+/g, ' ')).sort();
 
-async function expectSameAsCold(root: string): Promise<Report> {
-  const incremental = await runMutation({ root, concurrency: 1 });
-  const cold = await runMutation({ root, concurrency: 1, snapshotPath: join(root, '.mutator/cold.json') });
+async function expectSameAsCold(root: string, options: Partial<RunOptions> = {}): Promise<Report> {
+  const incremental = await runMutation({ root, concurrency: 1, ...options });
+  const cold = await runMutation({ root, concurrency: 1, ...options, snapshotPath: join(root, '.mutator/cold.json') });
   expect(verdicts(incremental)).toEqual(verdicts(cold));
   return incremental;
 }
@@ -333,6 +333,35 @@ describe('incremental runs match cold runs', { timeout: 60_000 }, () => {
   });
 });
 
+describe('runtime errors', () => {
+  test('a runtime error keeps its first error, with paths relative to the project, in the report and the snapshot', async () => {
+    const root = project({
+      'src/boot.ts': 'export const ready = true;\nif (!ready) throw new Error(`boot failed in ${import.meta.filename}`);\n',
+      'test/a.test.ts': "import { expect, test } from 'vitest';\nimport { ready } from '../src/boot.ts';\ntest('a', () => { expect(ready).toBe(true); });\n",
+    });
+    const report = await runMutation({ root, concurrency: 1 });
+    const reason = 'error: test/a.test.ts: boot failed in src/boot.ts';
+    expect(report.entries.find((e) => e.mutant.original === 'true' && e.mutant.replacement === 'false')).toMatchObject({ status: 'RuntimeError', reason });
+    expect(readSnapshot(join(root, '.mutator/snapshot.json'), root)!.results.find((r) => r.status === 'RuntimeError')?.reason).toBe(reason);
+  });
+
+  test('a run resumed from its checkpoint keeps the runtime error relative to the project', async () => {
+    const root = project({
+      'src/boot.ts': 'export const ready = true;\nif (!ready) throw new Error(`boot failed in ${import.meta.filename}`);\n',
+      'test/a.test.ts': "import { expect, test } from 'vitest';\nimport { ready } from '../src/boot.ts';\ntest('a', () => { expect(ready).toBe(true); });\n",
+    });
+    // Stop after the first mutant, the runtime error, so the resumed run restores it from the checkpoint.
+    const interrupt = (line: string) => {
+      if (line.startsWith('[1/')) throw new Error('interrupted');
+    };
+    await expect(runMutation({ root, concurrency: 1, log: interrupt })).rejects.toThrow('interrupted');
+    const resumed = await runMutation({ root, concurrency: 1 });
+    const reason = 'error: test/a.test.ts: boot failed in src/boot.ts';
+    expect(resumed.entries.find((e) => e.mutant.original === 'true' && e.mutant.replacement === 'false')).toMatchObject({ status: 'RuntimeError', source: 'reuse', reason });
+    expect(readSnapshot(join(root, '.mutator/snapshot.json'), root)!.results.find((r) => r.status === 'RuntimeError')?.reason).toBe(reason);
+  });
+});
+
 describe('worker crashes', () => {
   test('a mutant that exhausts worker memory does not abort the run', { timeout: 300_000 }, () => {
     const fixture = fileURLToPath(new URL('./fixtures/oom', import.meta.url));
@@ -369,6 +398,45 @@ describe('type checking', { timeout: 120_000 }, () => {
     expect(replacedBody(report)).toMatchObject({ status: 'CompileError' });
   });
 
+  // The maintainer's case: the loose options live in a config between tsconfig.mutants.json and tsconfig.json.
+  test('changing a config the named typecheck tsconfig inherits rechecks cached kills', async () => {
+    const root = project({
+      'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'nodenext', noUnusedLocals: true, noUnusedParameters: true, allowUnreachableCode: false }, include: ['src'] }),
+      'tsconfig.base.json': JSON.stringify({ extends: './tsconfig.json', compilerOptions: { noUnusedLocals: false, noUnusedParameters: false, allowUnreachableCode: true } }),
+      'tsconfig.mutants.json': '{ "extends": "./tsconfig.base.json" }',
+      'src/a.ts': 'export function inc(n: number): number { return n + 1; }',
+      'test/a.test.ts': "import { expect, test } from 'vitest';\nimport { inc } from '../src/a.ts';\ntest('inc', () => { expect(inc(2)).toBe(3); });\n",
+    });
+    const replacedBody = (report: Report) => report.entries.find((e) => e.mutant.original === '{ return n + 1; }' && e.mutant.replacement === '{ return 0; }');
+    const options = { root, concurrency: 1, typecheckTsconfig: 'tsconfig.mutants.json' };
+    expect(replacedBody(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'run' });
+    expect(replacedBody(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'reuse' });
+    expect((await loadWarmSnapshot(options))?.snapshot).toBeDefined();
+
+    // Only the overrides go: tsconfig.json and tsconfig.mutants.json are untouched.
+    write(root, 'tsconfig.base.json', '{ "extends": "./tsconfig.json" }');
+    await expect(loadWarmSnapshot(options)).rejects.toThrow('another environment');
+    const report = await expectSameAsCold(root, { typecheckTsconfig: 'tsconfig.mutants.json' });
+    expect(replacedBody(report)).toMatchObject({ status: 'CompileError' });
+  });
+
+  test('with a typecheck tsconfig named, changing a config tsconfig.json inherits still invalidates the snapshot', async () => {
+    const root = project({
+      // Test runners read tsconfig.json (Vite's transform takes its target, for one), whichever tsconfig checks the mutants.
+      'tsconfig.json': JSON.stringify({ extends: './tsconfig.base.json', compilerOptions: { strict: true, noEmit: true, module: 'nodenext' }, include: ['src'] }),
+      'tsconfig.base.json': '{ "compilerOptions": { "target": "es2022" } }',
+      'tsconfig.mutants.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true, target: 'es2022', module: 'nodenext' }, include: ['src'] }),
+      'src/a.ts': 'export function inc(n: number): number { return n + 1; }',
+      'test/a.test.ts': "import { expect, test } from 'vitest';\nimport { inc } from '../src/a.ts';\ntest('inc', () => { expect(inc(2)).toBe(3); });\n",
+    });
+    const options = { root, concurrency: 1, typecheckTsconfig: 'tsconfig.mutants.json' };
+    await runMutation(options);
+    expect((await loadWarmSnapshot(options))?.snapshot).toBeDefined();
+
+    write(root, 'tsconfig.base.json', '{ "compilerOptions": { "target": "es2020" } }');
+    await expect(loadWarmSnapshot(options)).rejects.toThrow('another environment');
+  });
+
   test('switching the directory that defines inherited paths rechecks cached kills', async () => {
     const aliases = '{ "compilerOptions": { "paths": { "@app/*": ["./*.ts"] } } }';
     const root = project({
@@ -388,6 +456,29 @@ describe('type checking', { timeout: 120_000 }, () => {
 
     write(root, 'bridge.json', '{ "extends": "./strict/base.json" }');
     expect(changedLiteral(await expectSameAsCold(root))).toMatchObject({ status: 'CompileError' });
+  });
+
+  test('a symlinked root checks and keys the same named typecheck tsconfig', async () => {
+    const loose = JSON.stringify({ extends: './app/tsconfig.json', compilerOptions: { noUnusedParameters: false } });
+    const workspace = project({
+      // A parent-relative name finds one of these from the root as written, the other from its real path.
+      'real/checks.json': loose,
+      'linked/checks.json': loose,
+      'real/app/tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true, module: 'nodenext', noUnusedParameters: true }, include: ['src'] }),
+      'real/app/vitest.config.ts': CONFIG,
+      'real/app/src/a.ts': 'export function inc(n: number): number { return n + 1; }',
+      'real/app/test/a.test.ts': "import { expect, test } from 'vitest';\nimport { inc } from '../src/a.ts';\ntest('inc', () => expect(inc(2)).toBe(3));\n",
+    });
+    const root = join(workspace, 'linked/app');
+    symlinkSync(join(workspace, 'real/app'), root, 'junction');
+    const options = { root, concurrency: 1, typecheckTsconfig: '../checks.json' };
+    const replacedBody = (report: Report) => report.entries.find((e) => e.mutant.replacement === '{ return 0; }');
+    expect(replacedBody(await runMutation(options))).toMatchObject({ status: 'Killed', source: 'run' });
+    expect((await loadWarmSnapshot(options))?.snapshot).toBeDefined();
+
+    write(workspace, 'real/checks.json', JSON.stringify({ extends: './app/tsconfig.json' }));
+    await expect(loadWarmSnapshot(options)).rejects.toThrow('another environment');
+    expect(replacedBody(await runMutation(options))).toMatchObject({ status: 'CompileError' });
   });
 
   test('a symlinked root tracks the inherited config used by the checker', async () => {
@@ -470,7 +561,7 @@ describe('type checking', { timeout: 120_000 }, () => {
     const unchained = (r: Report) => r.entries.filter((e) => e.mutant.original === '?.').map((e) => [e.mutant.location.start.line, e.status, e.reason]);
     expect(unchained(report)).toEqual([
       [2, 'Ignored', 'equivalent: o is never nullish'],
-      [5, 'CompileError', undefined],
+      [5, 'CompileError', "type error: 18048 'o' is possibly 'undefined'."],
     ]);
     expect(formatSummary(report, root)).toMatch(/^equivalent by types: 1$/m);
     const saved = readSnapshot(join(root, '.mutator/snapshot.json'), root)!.results.find((r) => r.status === 'Ignored');

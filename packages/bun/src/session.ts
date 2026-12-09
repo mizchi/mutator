@@ -32,7 +32,7 @@ import {
   relativePath as relative,
 } from '@mizchi/mutator-core';
 import { type Bunfig, listTestFiles, readBunfig } from './config.ts';
-import { type JunitFile, parseJunit } from './junit.ts';
+import { type JunitFile, type JunitTest, parseJunit } from './junit.ts';
 
 // Published builds run from dist/; the preload ships in src/.
 export const PRELOAD = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './preload.js' : '../src/preload.js', import.meta.url));
@@ -361,8 +361,8 @@ export async function createBunSession(options: BunSessionOptions): Promise<Sess
       if (noOutput(outcome)) return { status: 'RuntimeError', killedBy: [], durationMs };
       measure(outcome);
       // A selected test that failed in the first run counts, also when it passes in the rerun.
-      const report = runReport(outcome, root, testIds);
-      return { ...classifyRun(first ? withFailures(report, runReport(first, root, testIds)) : report), durationMs };
+      const report = runReport(outcome, root, testIds, locations);
+      return { ...classifyRun(first ? withFailures(report, runReport(first, root, testIds, locations)) : report), durationMs };
     },
 
     async close() {
@@ -388,11 +388,59 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 }
 
-/** The test ids of a reported file, `#n` numbering repeated full names in report order. */
-function* identify(file: JunitFile, root: string): Generator<{ id: string; test: JunitFile['tests'][number] }> {
+/**
+ * A full name as its test id holds it: on one line, without the source excerpt (`12 | code`
+ * lines up to a caret line) and stack frames (`at ...:12:5`) Bun adds to an Error in a title.
+ * A name on one line is kept.
+ */
+export function idName(fullName: string): string {
+  if (!fullName.includes('\n')) return fullName;
+  return fullName.replace(/\d+ \|.*(?:\n *\d+ \|.*)*\n *\^$|^ +at .*:\d+:\d+\)?$/gm, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Orders the Bun names of tests that share an id name, for numbering them: by the line and
+ * column of their stack frames, then by the names themselves. Unlike report order, this is the
+ * same in every run of the same source, and adding lines above the tests keeps it.
+ */
+export function sourceOrder(a: string, b: string): number {
+  if (a === b) return 0;
+  const [p, q] = [framePositions(a), framePositions(b)];
+  for (let i = 0; i < p.length && i < q.length; i++) if (p[i] !== q[i]) return p[i]! - q[i]!;
+  return p.length - q.length || (a < b ? -1 : 1);
+}
+
+/** The line and column of every stack frame in a full name, in order. */
+const framePositions = (fullName: string): number[] => [...fullName.matchAll(/^ +at .*:(\d+):(\d+)\)?$/gm)].flatMap((m) => [Number(m[1]), Number(m[2])]);
+
+/**
+ * The test ids of a reported file, `#n` numbering repeated names. The report lists concurrent
+ * tests in the order they end, so tests whose full names differ are numbered in `sourceOrder`;
+ * only equal full names are numbered in report order. A mutant run's report may also be cut
+ * short (--bail leaves out tests that did not run): there the nth test with a full name takes
+ * the nth id of the dry run's `index` with that full name.
+ */
+function* identify(file: JunitFile, root: string, index?: ReadonlyMap<string, TestLocation>): Generator<{ id: string; test: JunitTest }> {
   const rel = relative(root, resolve(root, file.file));
   const distinct = numberDuplicates();
-  for (const test of file.tests) yield { id: distinct(`${rel}#${test.fullName}`), test };
+  const ids = new Map<JunitTest, string>();
+  for (const [name, tests] of Map.groupBy(file.tests, (test) => `${rel}#${idName(test.fullName)}`)) {
+    for (const test of tests.toSorted((a, b) => sourceOrder(a.fullName, b.fullName))) ids.set(test, distinct(name));
+    if (!index) continue;
+    const indexed = idsByFullName(index, name);
+    for (const test of tests) {
+      const id = indexed.get(test.fullName)?.shift();
+      if (id !== undefined) ids.set(test, id);
+    }
+  }
+  for (const test of file.tests) yield { id: ids.get(test)!, test };
+}
+
+/** The ids numbering `name` in the index, by full name, in order. */
+function idsByFullName(index: ReadonlyMap<string, TestLocation>, name: string): Map<string, string[]> {
+  const ids: string[] = [];
+  for (let n = 1, id = name; index.has(id); id = `${name}#${++n}`) ids.push(id);
+  return Map.groupBy(ids, (id) => index.get(id)!.taskId);
 }
 
 /** Every key of every test's bucket. */
@@ -446,6 +494,7 @@ function collectDryRun(outcome: RunOutcome, root: string): DryRunResult {
     const fingerprint = hash(readFileSync(abs, 'utf8'));
     let slot = 0;
     for (const { id, test } of identify(file, root)) {
+      // Bun's own name, which --test-name-pattern matches (the id may differ: idName).
       dry.index.set(id, { moduleId: abs, taskId: test.fullName });
       if (test.state === 'skipped') continue;
       const n = String(slot++);
@@ -499,7 +548,7 @@ function leftOut(
   let selectedFailed = false;
   let otherFailed = false;
   for (const file of outcome.junit ?? []) {
-    for (const { id, test } of identify(file, root)) {
+    for (const { id, test } of identify(file, root, locations)) {
       if (test.state === 'skipped') continue;
       ran.add(id);
       if (test.state !== 'failed') continue;
@@ -529,10 +578,10 @@ export function fitsCommandLine(argv: readonly string[], platform: NodeJS.Platfo
 }
 
 /** The run as classifyRun reads it. */
-function runReport(outcome: RunOutcome, root: string, testIds: readonly string[]): RunReport {
+function runReport(outcome: RunOutcome, root: string, testIds: readonly string[], locations: ReadonlyMap<string, TestLocation>): RunReport {
   const tests: RunReport['tests'][number][] = [];
   for (const file of outcome.junit ?? []) {
-    for (const { id, test } of identify(file, root)) tests.push({ id, failed: test.state === 'failed', messages: test.messages });
+    for (const { id, test } of identify(file, root, locations)) tests.push({ id, failed: test.state === 'failed', messages: test.messages });
   }
   // A file that failed to load is missing from the report; the preload's record tells.
   const fileErrors: RunReport['fileErrors'][number][] = [];

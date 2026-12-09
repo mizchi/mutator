@@ -58,6 +58,7 @@ const USAGE = `usage: mutator [options]
                        in the static call graph (faster, may miss value flows through tests)
   --no-arid            also run mutants in logging-only code (console.*, logger.*, *.debug, ...)
   --[no-]typecheck     type-check mutants with the project's TypeScript first (default: auto)
+  --typecheck-tsconfig <file>  tsconfig to type-check mutants with (default: <root>/tsconfig.json)
   --no-weak-mutation   run covered mutants even when no test reaches them with a different value
   --minimal-relational  mutate < <= > >= with the minimal set (< -> <=, !=, false) and skip
                        replacements a .length / indexOf lower bound proves equivalent

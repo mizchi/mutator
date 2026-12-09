@@ -12,6 +12,7 @@ import type { Runner } from './runner.ts';
 import { resolveSetup } from './setup.ts';
 import { readSnapshot } from './snapshot.ts';
 import { snapshotFiles } from './snapshot-store.ts';
+import { namedTsconfig } from './typecheck.ts';
 
 // Bump whenever mutators or the snapshot format change (new mutants in unchanged code have
 // no cached coverage), or when cached verdicts may be wrong (0.0.8: static mutants ran
@@ -42,12 +43,16 @@ export function environmentFiles(root: string, extra: readonly string[] = []): s
 /** Settings that can change mutation placement, coverage or verdicts. */
 export function mutationSettings(options: RunOptions, setup: { runner: Runner; arid: InstrumentOptions['arid']; plugins: { fingerprint: unknown } }): string {
   const { runner, arid, plugins } = setup;
+  // Naming the default is the default: an absent option and `tsconfig.json` give the same settings.
+  const typecheckTsconfig = namedTsconfig(options);
   return JSON.stringify({
     runner,
     arid: arid ?? null,
     callGraph: options.callGraph ?? false,
     typecheck: options.typecheck ?? 'auto',
     compilerConfig: options.typecheck === false ? undefined : compilerConfigKey(options.root),
+    // Test runners still read tsconfig.json: the named tsconfig's key comes on top of its key.
+    ...(typecheckTsconfig !== undefined && typecheckTsconfig !== 'tsconfig.json' ? { typecheckTsconfig, typecheckConfig: compilerConfigKey(options.root, typecheckTsconfig) } : {}),
     plugins: plugins.fingerprint,
     excluded: options.excludedMutators ?? [],
     enabled: [...(options.enabledMutators ?? [])].sort(),
@@ -59,8 +64,8 @@ export function mutationSettings(options: RunOptions, setup: { runner: Runner; a
 }
 
 /** Snapshots and resumable verdicts must agree with the effective config before type checking starts. */
-function compilerConfigKey(root: string): string | undefined {
-  const file = resolve(root, 'tsconfig.json');
+function compilerConfigKey(root: string, tsconfig = 'tsconfig.json'): string | undefined {
+  const file = resolve(root, tsconfig);
   if (!existsSync(file)) return undefined;
   try {
     const config = parseTsconfig(file);

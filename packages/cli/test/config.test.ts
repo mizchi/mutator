@@ -34,6 +34,7 @@ const full = {
   thresholds: { high: 90, low: 70, break: 50 },
   failOnSurvived: true,
   typecheck: 'auto',
+  typecheckTsconfig: 'tsconfig.mutants.json',
   mutantsPerLine: 1,
   timeBudget: 600,
   critical: ['src/auth/**'],
@@ -64,6 +65,7 @@ describe('validateConfig', () => {
     [{ arid: 'off' }, 'arid must be boolean | object'],
     [{ critical: 'src/auth/**' }, 'critical must be array'],
     [{ typecheck: 'yes' }, 'typecheck must be one of true, false, "auto"'],
+    [{ typecheckTsconfig: true }, 'typecheckTsconfig must be string'],
     [[], 'config must be object'],
   ])('rejects %j', (input, message) => {
     expect(() => validateConfig(input, 'mutator.config.json')).toThrow(ConfigError);

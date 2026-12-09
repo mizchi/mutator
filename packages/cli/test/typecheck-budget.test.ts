@@ -4,7 +4,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Mutant } from '@mizchi/mutator-core';
 import type { TypeChecker } from '@mizchi/mutator-typecheck';
-import { afterEach, describe, expect, test } from 'vitest';
+import * as typecheck from '@mizchi/mutator-typecheck';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { type Report, runMutation } from '../src/run.ts';
 import { readSnapshot } from '../src/snapshot.ts';
 import type { TypecheckCache } from '../src/typecheck-cache.ts';
@@ -155,5 +156,32 @@ describe('runs with type checking', { timeout: 120_000 }, () => {
     const full = await runMutation({ root, concurrency: 1 });
     const verdicts = (r: Report) => Object.fromEntries(r.entries.map((e) => [e.mutant.key, e.status]));
     expect(verdicts(full)).toEqual(verdicts(cold));
+  });
+
+  test('a mutant whose type check times out can run, but an unchanged run checks it again', async () => {
+    const root = project();
+    const checker = await typecheck.createTypeChecker({ root });
+    expect(checker).toBeDefined();
+    const createChecker = vi.spyOn(typecheck, 'createTypeChecker').mockResolvedValueOnce({
+      ...checker!,
+      async checkAsync(mutants, onTimeout?: (key: string) => void) {
+        const timedOut = mutants.find((mutant) => mutant.replacement === '.');
+        expect(timedOut).toBeDefined();
+        onTimeout?.(timedOut!.key);
+        return checker!.checkAsync(mutants.filter((mutant) => mutant !== timedOut));
+      },
+    });
+    const options = { root, concurrency: 1, typecheck: true };
+    try {
+      const first = await runMutation(options);
+      const retried = first.entries.find((entry) => entry.mutant.mutator === 'OptionalChaining')!;
+      expect(retried).toMatchObject({ status: 'Killed', source: 'run' });
+      expect(typecheckedKeys(root, '.mutator/snapshot.json')).not.toContain(retried.mutant.key);
+
+      const second = await runMutation(options);
+      expect(second.entries.find((entry) => entry.mutant.key === retried.mutant.key)).toMatchObject({ status: 'CompileError' });
+    } finally {
+      createChecker.mockRestore();
+    }
   });
 });

@@ -18,19 +18,27 @@ const mutant = (n: number) => ({ key: `k${n}`, file: `/nowhere/src/m${n}.ts`, ra
 const INPUTS = { files: [], directories: [], directoryChecks: [], searches: [] };
 
 /** A worker stand-in: releases one batch per `step()`. */
-function fakeWorker(verdicts: Record<string, string>) {
+function fakeWorker(verdicts: Record<string, string>, timeouts: readonly string[] = []) {
   const steps: (() => void)[] = [];
   let calls = 0;
   const check = async (_options: unknown, mutants: readonly { key: string }[], { onBatch }: { onBatch?: (b: TypecheckBatch) => void } = {}) => {
     calls++;
     const errors = new Map<string, string>();
+    const timedOut = new Set<string>();
     for (const m of mutants) {
       await new Promise<void>((resolve) => steps.push(resolve));
-      const batch = { keys: [m.key], errors: new Map(m.key in verdicts ? [[m.key, verdicts[m.key]!]] : []), equivalent: new Map<string, string>() };
+      const batchTimeouts = new Set(timeouts.includes(m.key) ? [m.key] : []);
+      const batch: TypecheckBatch = {
+        keys: [m.key],
+        errors: new Map(m.key in verdicts ? [[m.key, verdicts[m.key]!]] : []),
+        equivalent: new Map(),
+        timedOut: batchTimeouts,
+      };
       for (const [k, v] of batch.errors) errors.set(k, v);
+      for (const key of batchTimeouts) timedOut.add(key);
       onBatch?.(batch);
     }
-    return { version: 'fake', errors, equivalent: new Map<string, string>(), inputs: INPUTS };
+    return { version: 'fake', errors, equivalent: new Map<string, string>(), timedOut, inputs: INPUTS };
   };
   return { check, step: () => steps.shift()?.(), calls: () => calls };
 }
@@ -39,12 +47,14 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('streamTypecheck', () => {
   test('a verdict resolves once its batch is checked, before the whole check ends', async () => {
-    const worker = fakeWorker({ k1: 'TS2322 bad' });
+    const worker = fakeWorker({ k1: 'TS2322 bad' }, ['k0']);
     const stream = streamTypecheck('/nowhere', [0, 1, 2].map(mutant), () => {}, { checkInWorker: worker.check });
     let first: unknown = 'pending';
     void stream.verdict('k1').then((v) => { first = v; });
     await flush();
     worker.step();
+    expect(await stream.verdict('k0')).toBeUndefined();
+    expect([...stream.timedOut]).toEqual(['k0']);
     await flush();
     expect(first).toBe('pending');
     worker.step();
@@ -53,7 +63,7 @@ describe('streamTypecheck', () => {
     worker.step();
     const done = await stream.done;
     expect([...done.errors]).toEqual([['k1', 'TS2322 bad']]);
-    expect(await stream.verdict('k0')).toBeUndefined();
+    expect(Object.keys(done.cache?.results ?? {})).toEqual(['k1', 'k2']);
   });
 
   test('keys not given to the check, and JS files, resolve to no verdict at once', async () => {

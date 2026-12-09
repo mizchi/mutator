@@ -380,7 +380,7 @@ export async function runMutation(options: RunOptions): Promise<Report> {
     // Without a deadline, an early check or Bun's batch checker, type checking runs alongside mutant
     // execution: jobs are checked in the order they start, and each waits only for its own batch.
     const alongside = jobs.length > 0 && (options.typecheck ?? 'auto') === 'auto' && !early && deadline === undefined && !preferBun;
-    let typecheck: TypecheckResult = { errors: new Map(), equivalent: new Map(), unchecked: new Set() };
+    let typecheck: TypecheckResult = { errors: new Map(), equivalent: new Map(), unchecked: new Set(), timedOut: new Set() };
     if (!alongside) {
       typecheck = await typecheckJobs(root, options.typecheck ?? 'auto', [...jobs.map((j) => j.entry.mutant), ...undecided], log, { early, cache: reusable?.typecheck, deadline, preferBun });
       applyTypecheck(tally, jobs, notInfected, typecheck, unreached);
@@ -426,7 +426,8 @@ export async function runMutation(options: RunOptions): Promise<Report> {
     const { executed, timeoutRetries, runtimeErrorRetries, estimate } = await executeJobs(remaining, tally, {
       root, log, runner, sessionOptions, session, sessions, merged, started, timeBudget: options.timeBudget,
       concurrency: options.concurrency, killMatrix, fileOverheadMs, previousDurations, resumed,
-      ...(checkpoint ? { checkpoint } : {}), ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      ...(checkpoint ? { checkpoint, typecheckTimedOut: checking?.timedOut ?? typecheck.timedOut } : {}),
+      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
       ...(precheck ? { precheck } : {}),
     });
     if (stream) {
@@ -438,7 +439,7 @@ export async function runMutation(options: RunOptions): Promise<Report> {
     // A test file not re-collected keeps the key it was planned with: its verdicts predate
     // whatever the re-collected tests wrote during this dry run.
     const savedTestFiles = Object.fromEntries(Object.entries(finalTestFiles).map(([file, key]) => [file, dryFiles.has(file) ? key : testFiles[file] ?? key]));
-    const snapshot = buildSnapshot(root, previousVerdicts, { envHash, envFiles, results, mutants, merged, testFiles: savedTestFiles, sources });
+    const snapshot = buildSnapshot(root, previousVerdicts, { envHash, envFiles, results, mutants, merged, testFiles: savedTestFiles, sources, typecheckTimedOut: typecheck.timedOut });
     const regressions = detectionRegressions(reusable?.results ?? [], report, reusable?.testReview?.regressions);
     if (diffFiles || regressions.length || reusable?.testReview) {
       const current = new Map(report.map((e) => [e.mutant.key, e]));

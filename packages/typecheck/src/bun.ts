@@ -121,7 +121,12 @@ const startWorker = (command: readonly string[], cwd: string): Worker => {
   };
 };
 
-type RunOptions = Readonly<{ workers: number; timeoutMs: number; log: (message: string) => void }>;
+type RunOptions = Readonly<{
+  workers: number;
+  timeoutMs: number;
+  log: (message: string) => void;
+  onTimeout?: ((key: string) => void) | undefined;
+}>;
 
 /**
  * The type errors of the batches' mutants, checked on worker processes running `command` in `cwd`,
@@ -129,7 +134,7 @@ type RunOptions = Readonly<{ workers: number; timeoutMs: number; log: (message: 
  * again in smaller builds; a mutant whose own build exceeds it gets no error, so it runs as a test
  * (side effect: processes).
  */
-export const runBatches = async (command: readonly string[], cwd: string, batches: readonly Batch[], { workers, timeoutMs, log }: RunOptions): Promise<Map<string, string>> => {
+export const runBatches = async (command: readonly string[], cwd: string, batches: readonly Batch[], { workers, timeoutMs, log, onTimeout }: RunOptions): Promise<Map<string, string>> => {
   const queue = [...batches];
   let failed = false;
   const errors = new Map<string, string>();
@@ -156,8 +161,9 @@ export const runBatches = async (command: readonly string[], cwd: string, batche
             log(`typecheck: a Bun build of ${batch.mutants.length} mutants did not finish in ${seconds}; checking them again in ${retries.length} builds`);
             continue;
           }
-          const [mutant] = batch.mutants;
-          log(`typecheck: Bun did not finish checking mutant ${mutant!.key} in ${relative(cwd, mutant!.file)} in ${seconds}; it runs as a test`);
+          const mutant = batch.mutants[0]!;
+          onTimeout?.(mutant.key);
+          log(`typecheck: Bun did not finish checking mutant ${mutant.key} in ${relative(cwd, mutant.file)} in ${seconds}; it runs as a test`);
         } else {
           for (const [key, error] of verdicts) errors.set(key, error);
         }
@@ -182,8 +188,8 @@ export const runBatches = async (command: readonly string[], cwd: string, batche
   return errors;
 };
 
-/** What bun-run.ts reads: the arguments of `runBatches`, without `log`. */
-export type RunRequest = Readonly<{ command: readonly string[]; cwd: string; batches: readonly Batch[]; options: Omit<RunOptions, 'log'> }>;
+/** What bun-run.ts reads: the arguments of `runBatches`, without callbacks. */
+export type RunRequest = Readonly<{ command: readonly string[]; cwd: string; batches: readonly Batch[]; options: Omit<RunOptions, 'log' | 'onTimeout'> }>;
 /** What bun-run.ts answers: the errors `runBatches` returned, or the message of its failure, and what it logged. */
 export type RunReply = Readonly<{ errors?: [string, string][]; failure?: string; logs: string[] }>;
 
@@ -192,7 +198,7 @@ export type RunReply = Readonly<{ errors?: [string, string][]; failure?: string;
  * thread waits, so `log` gets its messages once it is done. A caller killed meanwhile leaves that
  * process to finish the check (side effect: processes).
  */
-export const runBatchesSync = (command: readonly string[], cwd: string, batches: readonly Batch[], { log, ...options }: RunOptions): Map<string, string> => {
+export const runBatchesSync = (command: readonly string[], cwd: string, batches: readonly Batch[], { log, ...options }: Omit<RunOptions, 'onTimeout'>): Map<string, string> => {
   const input = JSON.stringify({ command, cwd, batches, options } satisfies RunRequest);
   // On the runtime of this process: runBatches runs on Node.js and on Bun.
   const { status, stdout, stderr, error } = spawnSync(process.execPath, [RUN_SCRIPT], { encoding: 'utf8', maxBuffer: 1 << 28, input });
@@ -249,7 +255,7 @@ const cycleTest = (root: string, tsconfig: string): ((file: string) => boolean) 
 export const createBunChecker = ({ root, tsconfig, log = () => {} }: CheckerOptions, version: string): TypeChecker => {
   const inCycle = cycleTest(root, tsconfig);
   /** The builds for `mutants` and how to run them: the arguments of runBatches and runBatchesSync (side effect: stats their files, logs the plan). */
-  const plan = (mutants: readonly TypecheckMutant[]): Parameters<typeof runBatches> => {
+  const plan = (mutants: readonly TypecheckMutant[], onTimeout?: (key: string) => void): Parameters<typeof runBatches> => {
     const sizes = new Map<string, number>();
     const size = (file: string) => {
       if (!sizes.has(file)) sizes.set(file, statSync(file).size);
@@ -258,7 +264,7 @@ export const createBunChecker = ({ root, tsconfig, log = () => {} }: CheckerOpti
     const batches = planBatches(mutants, inCycle, size);
     const workers = Math.min(workerCount(), batches.length);
     log(`typecheck: ${mutants.length} mutants in ${batches.length} Bun builds, on ${workers} worker${workers === 1 ? '' : 's'}`);
-    return [[BUN, CHECK_SCRIPT, tsconfig], root, batches, { workers, timeoutMs: BUILD_TIMEOUT_MS, log }];
+    return [[BUN, CHECK_SCRIPT, tsconfig], root, batches, { workers, timeoutMs: BUILD_TIMEOUT_MS, log, onTimeout }];
   };
   return {
     version: `${version} via bun check`,
@@ -266,7 +272,7 @@ export const createBunChecker = ({ root, tsconfig, log = () => {} }: CheckerOpti
       return programInputs(root, runScript<{ files: string[]; directories: string[] }>(root, [INPUTS_SCRIPT, tsconfig, root]));
     },
     check: (mutants) => (mutants.length === 0 ? new Map() : runBatchesSync(...plan(mutants))),
-    checkAsync: async (mutants) => (mutants.length === 0 ? new Map() : runBatches(...plan(mutants))),
+    checkAsync: async (mutants, onTimeout) => (mutants.length === 0 ? new Map() : runBatches(...plan(mutants, onTimeout))),
     // Equivalence needs the checker's types, which Bun does not expose.
     equivalent: () => new Map(),
     close() {},
@@ -283,7 +289,7 @@ export const withBunErrors = (project: TypeChecker, bun: TypeChecker): TypeCheck
     return project.inputs;
   },
   check: (mutants) => bun.check(mutants),
-  checkAsync: (mutants) => bun.checkAsync(mutants),
+  checkAsync: (mutants, onTimeout) => bun.checkAsync(mutants, onTimeout),
   equivalent: (mutants) => project.equivalent(mutants),
   close: () => {
     project.close();

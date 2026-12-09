@@ -22,8 +22,9 @@ export interface TypeChecker {
   /**
    * The verdicts of `check`. Bun's checker does not block this thread meanwhile, and logs its
    * progress as it comes rather than once it is done; the other checkers block as in `check`.
+   * `onTimeout` receives the key of each mutant whose individual Bun build timed out.
    */
-  checkAsync(mutants: readonly TypecheckMutant[]): Promise<Map<string, string>>;
+  checkAsync(mutants: readonly TypecheckMutant[], onTimeout?: (key: string) => void): Promise<Map<string, string>>;
   /**
    * Mutants proven equivalent from the types of the original source: key -> reason
    * (`equivalent: ...`). Only `a?.b` -> `a.b` where `a` is never nullish; nothing
@@ -32,6 +33,22 @@ export interface TypeChecker {
   equivalent(mutants: readonly TypecheckMutant[]): Map<string, string>;
   close(): void;
 }
+
+/** Verdicts of one batch of `checkInWorker`, in the order the mutants were given. */
+export interface TypecheckBatch {
+  keys: string[];
+  errors: Map<string, string>;
+  equivalent: Map<string, string>;
+  timedOut?: ReadonlySet<string>;
+}
+
+export interface TypecheckWorkerResult extends Omit<TypecheckBatch, 'keys' | 'timedOut'> {
+  version: string;
+  inputs: TypecheckInputs;
+  timedOut: Set<string>;
+}
+
+export type TypecheckWorkerMessage = { batch: TypecheckBatch } | { result: TypecheckWorkerResult | undefined };
 
 export interface TypecheckInputs {
   files: string[];

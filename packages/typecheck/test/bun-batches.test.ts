@@ -43,16 +43,29 @@ describe('splitBatch', () => {
   });
 });
 
+const worker = [process.execPath, fileURLToPath(new URL('./fixtures/fake-bun-worker.mjs', import.meta.url))];
+const cwd = process.cwd();
+const siblings = (...names: string[]): Batch => ({ mutants: names.map((name) => mutant(name, join(cwd, 'src/a.ts'))), inPlace: false });
+
+test('reports only the individual mutant that still times out after splitting the build', async () => {
+  const timeouts: string[] = [];
+  const result = await runBatches(worker, cwd, [siblings('hang1', 'bad1', 'ok1')], {
+    workers: 1,
+    timeoutMs: 500,
+    log: () => {},
+    onTimeout: (key) => timeouts.push(key),
+  });
+  expect(timeouts).toEqual(['hang1']);
+  expect([...result.keys()]).toEqual(['bad1']);
+});
+
 // runBatchesSync runs runBatches in a child process: the same verdicts, logs and failures.
 describe.each<[string, typeof runBatches]>([
   ['runBatches', runBatches],
   ['runBatchesSync', async (...args) => runBatchesSync(...args)],
 ])('%s', (_name, runBatches) => {
-  const worker = [process.execPath, fileURLToPath(new URL('./fixtures/fake-bun-worker.mjs', import.meta.url))];
-  const cwd = process.cwd();
   const run = (batches: readonly Batch[], logs: string[] = [], workers = 2) =>
     runBatches(worker, cwd, batches, { workers, timeoutMs: 500, log: (message) => logs.push(message) });
-  const siblings = (...names: string[]): Batch => ({ mutants: names.map((name) => mutant(name, join(cwd, 'src/a.ts'))), inPlace: false });
 
   test('checks every batch on the workers', async () => {
     const result = await run([siblings('ok1', 'bad1'), siblings('bad2'), siblings('ok2'), { mutants: [mutant('bad3')], inPlace: true }]);

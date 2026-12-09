@@ -127,7 +127,16 @@ export async function loadWarmSnapshot(options: RunOptions): Promise<{ snapshot:
 export function buildSnapshot(
   root: string,
   reusable: CliSnapshot | undefined,
-  run: { envHash: string; envFiles: string[]; results: MutantResult[]; mutants: readonly Mutant[]; merged: MergedDryRun; testFiles: Record<string, string>; sources: ReadonlyMap<string, SourceInfo> },
+  run: {
+    envHash: string;
+    envFiles: string[];
+    results: MutantResult[];
+    mutants: readonly Mutant[];
+    merged: MergedDryRun;
+    testFiles: Record<string, string>;
+    sources: ReadonlyMap<string, SourceInfo>;
+    typecheckTimedOut: ReadonlySet<string>;
+  },
 ): CliSnapshot {
   const { merged } = run;
   const core = mergeSnapshot(reusable, { toolVersion: SNAPSHOT_VERSION, envHash: run.envHash, results: run.results, tests: merged.tests }, run.mutants);
@@ -135,6 +144,7 @@ export function buildSnapshot(
   const aliveScopes = merged.sourceCoverage ? new Set(Object.entries(scopes).flatMap(([file, entries]) => Object.keys(entries).map((id) => `${file}#${id}`))) : undefined;
   return {
     ...core,
+    results: core.results.filter((result) => !run.typecheckTimedOut.has(result.key)),
     envFiles: run.envFiles,
     testFiles: run.testFiles,
     deps: Object.fromEntries(merged.deps),

@@ -34,6 +34,8 @@ export interface ExecuteContext {
   fileOverheadMs: number;
   resumed?: number;
   checkpoint?: Pick<Checkpoint, 'save'>;
+  /** Test verdicts after a type-check timeout must be checked again before reuse. */
+  typecheckTimedOut?: ReadonlySet<string>;
   onProgress?: (state: MutationProgress | undefined) => void;
   previousDurations: ReadonlyMap<string, number>;
   /**
@@ -131,9 +133,9 @@ export async function executeJobs(jobs: Job[], tally: Tally, ctx: ExecuteContext
       return outcome.reason ? { ...outcome, reason: `error: ${portablePaths(outcome.reason.slice('error: '.length), root)}` } : outcome;
     },
     onDone: (job, outcome) => {
-      ctx.checkpoint?.save(job, outcome);
       const { index, entry } = job;
       const { mutant } = entry;
+      if (!ctx.typecheckTimedOut?.has(mutant.key)) ctx.checkpoint?.save(job, outcome);
       executed++;
       completedCostMs += prediction.costs.get(mutant.key) ?? 0;
       observedWorkMs += outcome.durationMs;

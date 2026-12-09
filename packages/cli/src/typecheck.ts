@@ -29,6 +29,8 @@ export interface TypecheckResult {
   cache?: TypecheckCache;
   /** Mutants left unchecked because the deadline passed: they are neither run nor cached. */
   unchecked: Set<string>;
+  /** Mutants whose checker timed out: they may run as tests, but their verdicts are not cached. */
+  timedOut: Set<string>;
 }
 
 /** Type checking of the mutants in `keys`, started on a worker thread while the dry run goes on. */
@@ -38,7 +40,7 @@ export interface EarlyTypecheck {
   cancel: () => void;
 }
 
-const EMPTY = (): TypecheckResult => ({ errors: new Map(), equivalent: new Map(), unchecked: new Set() });
+const EMPTY = (): TypecheckResult => ({ errors: new Map(), equivalent: new Map(), unchecked: new Set(), timedOut: new Set() });
 
 /**
  * Mutants per `check` call under a time budget; the deadline is looked at between calls, so it is overrun
@@ -83,13 +85,14 @@ export async function typecheckJobs(root: string, setting: boolean | 'auto', mut
     return EMPTY();
   }
   const pre = await untilDeadline(early, deadline, now);
-  const { errors, equivalent, unchecked } = EMPTY();
+  const { errors, equivalent, unchecked, timedOut } = EMPTY();
   const cached = cachedTypechecks(root, cache, all);
   const inputs = cachedInputs(root, cached.valid ? cache : undefined);
   addHits(cached.hits, errors, equivalent);
   if (pre) {
     inputs.push(pre.inputs);
     for (const m of all) {
+      if (pre.timedOut.has(m.key)) timedOut.add(m.key);
       const error = pre.errors.get(m.key);
       if (error !== undefined) errors.set(m.key, error);
       const reason = pre.equivalent.get(m.key);
@@ -100,14 +103,14 @@ export async function typecheckJobs(root: string, setting: boolean | 'auto', mut
   const candidates = cached.missing.filter((m) => !pre || !early!.keys.has(m.key));
   let listed = true;
   const finish = (): TypecheckResult => {
-    // Only what was checked is cached: an unchecked mutant has no verdict yet.
-    if (unchecked.size) all = all.filter((m) => !unchecked.has(m.key));
+    // Only completed checks are cached, even when a timed-out mutant runs as a test.
+    if (unchecked.size || timedOut.size) all = all.filter((m) => !unchecked.has(m.key) && !timedOut.has(m.key));
     // Without the checker's inputs, a later change to them would go unnoticed: nothing is cached.
     const next = listed ? storeTypechecks(root, inputs, all, errors, equivalent, cached.valid ? cache : undefined) : undefined;
-    return { errors, equivalent, unchecked, ...(next ? { cache: next } : {}) };
+    return { errors, equivalent, unchecked, timedOut, ...(next ? { cache: next } : {}) };
   };
   if (candidates.length === 0) return finish();
-  const checker = await (options.createChecker ?? ((r) => createTypeChecker({ root: r, preferBun: options.preferBun, tsconfig: options.tsconfig })))(root);
+  const checker = await (options.createChecker ?? ((r) => createTypeChecker({ root: r, preferBun: options.preferBun, tsconfig: options.tsconfig, log })))(root);
   if (!checker) {
     const missing = 'needs a tsconfig.json and either the typescript package or Bun 1.4+ (bun check)';
     if (setting === true) throw new Error(`typecheck: ${missing}`);
@@ -123,7 +126,7 @@ export async function typecheckJobs(root: string, setting: boolean | 'auto', mut
       // Equivalence first: it reads the original program, before any mutant is swapped in.
       // `check` restores every file it swaps, so each batch starts from the original program.
       const proven = checker.equivalent(batch) as TypecheckResult['equivalent'];
-      for (const [key, value] of checker.check(batch)) errors.set(key, value);
+      for (const [key, value] of await checker.checkAsync(batch, (key) => { timedOut.add(key); })) errors.set(key, value);
       for (const [key, value] of proven) equivalent.set(key, value);
       checked += batch.length;
     }
@@ -175,6 +178,8 @@ export interface StreamedTypecheck {
   verdict(key: string): Promise<TypecheckVerdict | undefined>;
   /** The verdict the type-check cache already holds, if any (known before any check runs). */
   cached(key: string): TypecheckVerdict | undefined;
+  /** Known checker timeouts, updated before their jobs are released. */
+  readonly timedOut: ReadonlySet<string>;
   /** Stops the checker process (the run failed or ended without needing the result). */
   cancel(): void;
   /** Every verdict, with the cache to store, once the whole check is done. */
@@ -197,8 +202,8 @@ export function streamTypecheck(
 ): StreamedTypecheck {
   const all = mutants.filter((m) => TS_FILE.test(m.file));
   const cached = cachedTypechecks(root, options.cache, all);
-  const errors = new Map<string, string>();
-  const equivalent: TypecheckResult['equivalent'] = new Map();
+  const result = EMPTY();
+  const { errors, equivalent, timedOut } = result;
   addHits(cached.hits, errors, equivalent);
   const known = (key: string): TypecheckVerdict | undefined => {
     const error = errors.get(key);
@@ -221,6 +226,7 @@ export function streamTypecheck(
     onBatch: (batch) => {
       for (const [key, value] of batch.errors) errors.set(key, value);
       for (const [key, value] of batch.equivalent) equivalent.set(key, value as `equivalent: ${string}`);
+      for (const key of batch.timedOut ?? []) timedOut.add(key);
       release(batch.keys);
     },
   });
@@ -228,27 +234,29 @@ export function streamTypecheck(
     (checked): TypecheckResult => {
       if (cached.missing.length > 0 && !checked) {
         log('typecheck skipped: needs a tsconfig.json and either the typescript package or Bun 1.4+ (bun check); mutants that do not compile run as tests instead');
-        return { errors, equivalent, unchecked: new Set() };
+        return result;
       }
       const inputs = cachedInputs(root, cached.valid ? options.cache : undefined);
       if (checked) {
         for (const [key, value] of checked.errors) errors.set(key, value);
         for (const [key, value] of checked.equivalent) equivalent.set(key, value as `equivalent: ${string}`);
+        for (const key of checked.timedOut) timedOut.add(key);
         inputs.push(checked.inputs);
         log(`typecheck (TypeScript ${checked.version}): ${cached.missing.length} mutants in ${((performance.now() - started) / 1000).toFixed(1)}s, alongside mutant execution`);
       }
-      const next = storeTypechecks(root, inputs, all, errors, equivalent, cached.valid ? options.cache : undefined);
-      return { errors, equivalent, unchecked: new Set(), ...(next ? { cache: next } : {}) };
+      const next = storeTypechecks(root, inputs, all.filter((m) => !timedOut.has(m.key)), errors, equivalent, cached.valid ? options.cache : undefined);
+      return { ...result, ...(next ? { cache: next } : {}) };
     },
     (error: unknown): TypecheckResult => {
       // Verdicts of the batches already received stand (jobs may have been settled by them); nothing is cached.
       log(`typecheck failed: ${error instanceof Error ? error.message : String(error)}; mutants that do not compile run as tests instead`);
-      return { errors, equivalent, unchecked: new Set() };
+      return result;
     },
   ).finally(() => release([...waiting.keys()]));
   return {
     verdict: (key) => pending.get(key) ?? Promise.resolve(known(key)),
     cached: (key) => (cached.hits.has(key) ? known(key) : undefined),
+    timedOut,
     cancel: () => abort.abort(),
     done,
   };

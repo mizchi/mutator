@@ -48,6 +48,9 @@ export function createNativeChecker(native: typeof Native, { root, tsconfig }: C
         },
       );
     },
+    async checkAsync(mutants) {
+      return this.check(mutants);
+    },
     equivalent(mutants) {
       const { program, checker } = project();
       return provenEquivalent(mutants, (file) => readFileSync(file, 'utf8'), {

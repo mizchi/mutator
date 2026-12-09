@@ -66,13 +66,13 @@ export const inImportCycle = (file: string, imports: Program['imports']): boolea
 
 /**
  * The program of `tsconfig`, listed by Bun's checker without type checking, with paths from `base`:
- * the working directory as the caller writes it (side effect: a `bun` process; run from Bun).
+ * the directory to list from, as the caller writes it (side effect: a `bun` process).
  */
-export const readProgram = (tsconfig: string, base = process.cwd()): Program => {
+export const readProgram = (tsconfig: string, base = process.cwd(), bun = process.execPath): Program => {
   // These make Bun print diagnostics in agent or CI forms; the plain one is the most predictable.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !['AGENT', 'CLAUDECODE', 'REPL_ID', 'GITHUB_ACTIONS'].includes(name)));
   const args = ['check', '-p', tsconfig, '--no-script', '--no-pretty', '--listFilesOnly', '--explainFiles'];
-  const { status, signal, error, stdout, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 1 << 28, env });
+  const { status, signal, error, stdout, stderr } = spawnSync(bun, args, { cwd: base, encoding: 'utf8', maxBuffer: 1 << 28, env });
   // A failed listing must not pass for a program without imports, whose cycles would go unseen.
   // Diagnostics of the configuration also exit non-zero, but list the files all the same.
   if (error || signal || (status !== 0 && !stdout?.trim())) throw new Error(`bun check --explainFiles failed: ${error?.message ?? signal ?? stderr}`);

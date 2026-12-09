@@ -6,9 +6,9 @@ import { fork } from 'node:child_process';
 import { ON_BUN, bunTypescriptVersion, createBunChecker, withBunErrors } from './bun.ts';
 import { createClassicChecker } from './classic.ts';
 import { createNativeChecker } from './native.ts';
-import type { TypeChecker, TypecheckMutant } from './types.ts';
+import type { TypeChecker, TypecheckBatch, TypecheckMutant, TypecheckWorkerMessage, TypecheckWorkerResult } from './types.ts';
 
-export type { CheckerOptions, TypeChecker, TypecheckMutant, TypecheckInputs, TypecheckSearch } from './types.ts';
+export type { CheckerOptions, TypeChecker, TypecheckBatch, TypecheckMutant, TypecheckInputs, TypecheckSearch } from './types.ts';
 
 export type TypeCheckerOptions = {
   root: string;
@@ -16,6 +16,8 @@ export type TypeCheckerOptions = {
   tsconfig?: string | undefined;
   /** The project runs on Bun: Bun's checker may find the type errors (see createTypeChecker). */
   preferBun?: boolean | undefined;
+  /** Progress of a long check (Bun's checker). */
+  log?: ((message: string) => void) | undefined;
 };
 
 /**
@@ -30,7 +32,7 @@ export type TypeCheckerOptions = {
  * Undefined when the project has no tsconfig, or neither of those.
  */
 export async function createTypeChecker(options: TypeCheckerOptions): Promise<TypeChecker | undefined> {
-  const { root } = options;
+  const { root, log } = options;
   const tsconfig = options.tsconfig ?? join(root, 'tsconfig.json');
   if (!existsSync(tsconfig)) return undefined;
   const require = createRequire(join(root, 'package.json'));
@@ -39,7 +41,7 @@ export async function createTypeChecker(options: TypeCheckerOptions): Promise<Ty
     manifest = require.resolve('typescript/package.json');
   } catch {
     const bunVersion = bunTypescriptVersion(root);
-    return bunVersion === undefined ? undefined : createBunChecker({ root, tsconfig }, bunVersion);
+    return bunVersion === undefined ? undefined : createBunChecker({ root, tsconfig, log }, bunVersion);
   }
   const version: string = JSON.parse(readFileSync(manifest, 'utf8')).version;
   const load = (specifier: string) => import(pathToFileURL(require.resolve(specifier)).href);
@@ -47,7 +49,7 @@ export async function createTypeChecker(options: TypeCheckerOptions): Promise<Ty
   let checker: TypeChecker;
   if (major >= 7) {
     const bunVersion = options.preferBun || ON_BUN ? bunTypescriptVersion(root) : undefined;
-    const bun = bunVersion?.startsWith(`${major}.`) ? createBunChecker({ root, tsconfig }, bunVersion) : undefined;
+    const bun = bunVersion?.startsWith(`${major}.`) ? createBunChecker({ root, tsconfig, log }, bunVersion) : undefined;
     if (ON_BUN) {
       if (!bun) throw new Error(`TypeScript ${version}'s native API runs only on Node.js, and Bun checks with TypeScript ${bunVersion ?? 'none (before Bun 1.4)'}: run mutator with Node.js`);
       checker = bun;
@@ -63,6 +65,7 @@ export async function createTypeChecker(options: TypeCheckerOptions): Promise<Ty
     version: checker.version,
     get inputs() { const inputs = checker.inputs; return { ...inputs, files: [...inputs.files, manifest] }; },
     check: (mutants) => checker.check(mutants),
+    checkAsync: (mutants, onTimeout) => checker.checkAsync(mutants, onTimeout),
     equivalent: (mutants) => checker.equivalent(mutants),
     close: () => checker.close(),
   };
@@ -71,24 +74,17 @@ export async function createTypeChecker(options: TypeCheckerOptions): Promise<Ty
 // Published builds ship worker.js next to index.js.
 const WORKER_FILE = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js', import.meta.url));
 
-/** Verdicts of one batch of `checkInWorker`, in the order the mutants were given. */
-export interface TypecheckBatch {
-  keys: string[];
-  errors: Map<string, string>;
-  equivalent: Map<string, string>;
-}
-
 /**
- * `createTypeChecker(options).check(mutants)` (and `.equivalent(mutants)`) in a child process, leaving this thread free
+ * `createTypeChecker(options).checkAsync(mutants)` (and `.equivalent(mutants)`) in a child process, leaving this thread free
  * (e.g. to drive a test run meanwhile). Undefined when there is nothing to check with.
  * With `batchSize`, mutants are checked in batches of that size, in order, and `onBatch` gets each batch's verdicts
  * as soon as they are known.
  */
 export function checkInWorker(
-  options: TypeCheckerOptions & { signal?: AbortSignal; batchSize?: number },
+  options: Omit<TypeCheckerOptions, 'log'> & { signal?: AbortSignal; batchSize?: number },
   mutants: readonly TypecheckMutant[],
   { onBatch }: { onBatch?: (batch: TypecheckBatch) => void } = {},
-): Promise<{ version: string; errors: Map<string, string>; equivalent: Map<string, string>; inputs: import('./types.ts').TypecheckInputs } | undefined> {
+): Promise<TypecheckWorkerResult | undefined> {
   const { signal, ...data } = options;
   return new Promise((resolve, reject) => {
     // `execArgv: []`: the parent may run under a test runner's loader flags, which the checker does not need.
@@ -99,9 +95,9 @@ export function checkInWorker(
     const finish = (fn: () => void) => { if (!settled) { settled = true; fn(); } };
     // Aborted: the result is not needed; stop the child so it does not hold the process.
     signal?.addEventListener('abort', () => { child.kill(); finish(() => resolve(undefined)); }, { once: true });
-    child.on('message', (message: { batch?: TypecheckBatch; result?: unknown }) => {
-      if (message.batch) onBatch?.(message.batch);
-      else finish(() => resolve(message.result as never));
+    child.on('message', (message: TypecheckWorkerMessage) => {
+      if ('batch' in message) onBatch?.(message.batch);
+      else finish(() => resolve(message.result));
     });
     child.once('error', (error) => finish(() => reject(error)));
     child.once('exit', (code, sig) => finish(() => (code === 0 ? resolve(undefined) : reject(new Error(`typecheck process exited with ${sig ?? `code ${code}`}${stderr ? `: ${stderr.trim().split('\n').at(-1)}` : ''}`)))));

@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Session } from '@mizchi/mutator-core';
-import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import { createJestSession } from '../src/session.ts';
 
 const root = fileURLToPath(new URL('./fixtures/esm', import.meta.url));
@@ -115,6 +115,15 @@ test('a mutant that breaks loading several test files is a runtime error', { tim
       const result = await session.runMutant(mutant.key, tests, { timeoutMs: 10_000, isStatic: true, earlyExit });
       expect(result.status).toBe('RuntimeError');
       expect([...result.killedBy].sort()).toEqual(['__tests__/a.test.js', '__tests__/b.test.js']);
+      expect(result.reason, `earlyExit: ${earlyExit}`).toMatch(/^error: __tests__\/[ab]\.test\.js: invalid size: 1$/);
+    }
+    // CI turns Jest's colors on (GitHub Actions does): the reason has no escape codes and no heading.
+    vi.stubEnv('FORCE_COLOR', '1');
+    try {
+      const colored = await session.runMutant(mutant.key, tests, { timeoutMs: 10_000, isStatic: true });
+      expect(colored.reason).toMatch(/^error: __tests__\/[ab]\.test\.js: invalid size: 1$/);
+    } finally {
+      vi.unstubAllEnvs();
     }
   } finally {
     await session.close();
